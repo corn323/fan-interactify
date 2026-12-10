@@ -23,6 +23,7 @@
   const LIVE_URL = 'ws://127.0.0.1:3002/live'
   const DEVICE_IMAGE = 'http://127.0.0.1:3002/lightStick.png'
   const QR_URL = 'http://127.0.0.1:3002/qr.svg'
+  const DISPLAY_URL = 'http://127.0.0.1:3002/api/display-settings'
 
   const elements = new Map()
   const positions = new Map()
@@ -30,6 +31,63 @@
   let reconnectTimer = 0
   let reconnectDelay = 700
   let hasUrl = false
+  let display = {
+    imageUrl: DEVICE_IMAGE,
+    color: '#7dd3fc',
+    size: 1,
+    swingAmplitude: 1,
+    version: 0,
+  }
+
+  function clampNumber(value, min, max, fallback) {
+    const number = Number(value)
+    if (!Number.isFinite(number)) {
+      return fallback
+    }
+    return Math.max(min, Math.min(max, number))
+  }
+
+  function applyDisplay(next) {
+    if (!next || typeof next !== 'object') {
+      return
+    }
+    display = {
+      imageUrl: typeof next.imageUrl === 'string' && next.imageUrl
+        ? next.imageUrl
+        : DEVICE_IMAGE,
+      color: typeof next.color === 'string'
+        ? next.color
+        : '#7dd3fc',
+      size: clampNumber(next.size, 0.5, 1.8, 1),
+      swingAmplitude: clampNumber(next.swingAmplitude, 0.4, 1.8, 1),
+      version: Number(next.version) || 0,
+    }
+    document.documentElement.style.setProperty('--stick-color', display.color)
+    for (const entry of elements.values()) {
+      if (entry.image.getAttribute('src') !== display.imageUrl) {
+        entry.fallback = false
+        entry.image.src = display.imageUrl
+      }
+      applyTransform(entry)
+    }
+  }
+
+  function applyTransform(entry) {
+    const angle = (entry.rotation * 18 * display.swingAmplitude).toFixed(1)
+    const scale = ((1 + entry.intensity * 0.07) * display.size).toFixed(3)
+    entry.image.style.transform = `rotate(${angle}deg) scale(${scale})`
+  }
+
+  function loadDisplay() {
+    fetch(DISPLAY_URL, { cache: 'no-store' })
+      .then(response => response.ok
+        ? response.json()
+        : null)
+      .then(applyDisplay)
+      .catch(() => {
+        // Keep the default light stick when display settings are unavailable.
+      })
+  }
 
   function hash(text) {
     let value = 2166136261
@@ -61,15 +119,29 @@
     element.style.bottom = position.bottom
     const image = document.createElement('img')
     image.className = 'stick'
-    image.src = DEVICE_IMAGE
+    image.src = display.imageUrl
     image.alt = ''
     image.draggable = false
+    const entry = {
+      element,
+      image,
+      rotation: 0,
+      intensity: 0,
+      fallback: false,
+    }
+    image.addEventListener('error', () => {
+      if (entry.fallback) {
+        return
+      }
+      entry.fallback = true
+      image.src = DEVICE_IMAGE
+    })
     element.appendChild(image)
     stage.appendChild(element)
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => element.classList.remove('enter'))
     })
-    return { element, image }
+    return entry
   }
 
   function renderDevices(snapshot) {
@@ -87,11 +159,9 @@
         entry = createDevice(device.id)
         elements.set(device.id, entry)
       }
-      const rotation = Math.max(-1, Math.min(1, Number(device.rotation) || 0))
-      const intensity = Math.max(0, Math.min(1, Number(device.intensity) || 0))
-      const angle = (rotation * 18).toFixed(1)
-      const scale = (1 + intensity * 0.07).toFixed(3)
-      entry.image.style.transform = `rotate(${angle}deg) scale(${scale})`
+      entry.rotation = Math.max(-1, Math.min(1, Number(device.rotation) || 0))
+      entry.intensity = Math.max(0, Math.min(1, Number(device.intensity) || 0))
+      applyTransform(entry)
     }
 
     for (const [id, entry] of elements) {
@@ -172,11 +242,15 @@
         return
       }
       if (message.type === 'init') {
+        applyDisplay(message.display)
         setPublicUrl(message.url)
         renderDevices(message.snapshot)
       }
       else if (message.type === 'devices') {
         renderDevices(message.snapshot)
+      }
+      else if (message.type === 'display') {
+        applyDisplay(message.display)
       }
       else if (message.type === 'url') {
         setPublicUrl(message.url)
@@ -225,5 +299,6 @@
     }
   })
 
+  loadDisplay()
   connect()
 })()

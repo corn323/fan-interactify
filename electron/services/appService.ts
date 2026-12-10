@@ -1,5 +1,6 @@
+import type { Buffer } from 'node:buffer'
 import type { AppRuntimeState, ServiceState, TunnelState } from '../../types/ipc'
-import type { PublicSettings, SettingsPatch } from '../../types/settings'
+import type { PublicSettings, RendererWavingItemAsset, SettingsPatch } from '../../types/settings'
 import type { ShortUrlState } from '../../types/shortUrl'
 import type { AppDatabase } from './database'
 import type { LocalServer } from './localServer'
@@ -10,12 +11,14 @@ import type { CreatedShortUrl } from './shortUrl'
 import type { TunnelController } from './tunnel'
 import EventEmitter from 'node:events'
 import QRCode from 'qrcode'
+import { wavingItemEquals } from '../../types/settings'
 import { LiveState } from './liveState'
 import { createLocalServer } from './localServer'
 import { createPublicServer } from './publicServer'
 import { SessionToken as SessionTokenStore } from './sessionToken'
 import { ShortUrlManager } from './shortUrl'
 import { MockTunnelManager, TunnelManager } from './tunnel'
+import { WavingItemStore } from './wavingItemStore'
 
 export interface AppServiceOptions {
   settings: SettingsStore
@@ -25,6 +28,7 @@ export interface AppServiceOptions {
   sessionToken: SessionToken
   tunnel: TunnelController
   shortUrl: ShortUrlManager
+  wavingItems: WavingItemStore
   db: AppDatabase
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -96,6 +100,23 @@ export class AppService extends EventEmitter {
     if (updated.theme !== before.theme) {
       this.emit('theme', updated.theme)
     }
+    if (!wavingItemEquals(updated.wavingItem, before.wavingItem)) {
+      this.options.wavingItems.notifyChanged()
+    }
+    return updated
+  }
+
+  getWavingItemAsset(): RendererWavingItemAsset | null {
+    return this.options.wavingItems.readRendererAsset()
+  }
+
+  async importWavingItemImage(buffer: Buffer): Promise<PublicSettings> {
+    const assetId = this.options.wavingItems.writeCustomImage(buffer)
+    const current = this.options.settings.get().wavingItem
+    const updated = await this.saveSettings({
+      wavingItem: { ...current, preset: 'custom', customAssetId: assetId },
+    })
+    this.options.wavingItems.pruneUnused(assetId)
     return updated
   }
 
@@ -246,6 +267,8 @@ export class AppService extends EventEmitter {
   resetSettings(): PublicSettings {
     const updated = this.options.settings.reset()
     this.emit('theme', updated.theme)
+    this.options.wavingItems.notifyChanged()
+    this.options.wavingItems.pruneUnused(null)
     return updated
   }
 
@@ -345,6 +368,7 @@ export function createAppService(input: {
   localPort: number
   audienceDir: string
   interactionDir: string
+  wavingItemsDir: string
   simulatorDir?: string
   devMode?: boolean
   mockTunnel?: boolean
@@ -354,12 +378,18 @@ export function createAppService(input: {
 }): AppService {
   const liveState = new LiveState()
   const sessionToken = new SessionTokenStore()
+  const wavingItems = new WavingItemStore({
+    publicDir: input.audienceDir,
+    assetsDir: input.wavingItemsDir,
+    getSettings: () => input.settings.get().wavingItem,
+  })
   const publicServer = createPublicServer({
     port: input.publicPort,
     audienceDir: input.audienceDir,
     interactionDir: input.interactionDir,
     liveState,
     sessionToken,
+    wavingItems,
     log: input.logger,
   })
   const localServer = createLocalServer({
@@ -371,6 +401,7 @@ export function createAppService(input: {
     devMode: input.devMode,
     liveState,
     sessionToken,
+    wavingItems,
     log: input.logger,
   })
   const shortUrl = new ShortUrlManager({
@@ -396,6 +427,7 @@ export function createAppService(input: {
     sessionToken,
     tunnel,
     shortUrl,
+    wavingItems,
     db: input.db,
     logger: input.logger,
     publicPort: input.publicPort,

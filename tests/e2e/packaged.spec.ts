@@ -25,7 +25,9 @@ test('packaged build renders through the app protocol', async () => {
   try {
     const window = await app.firstWindow()
     await expect(window).toHaveTitle(/Fan-Interactify/)
-    await expect(window.locator('.page-title')).toHaveText('讓觀眾加入你的互動')
+    await expect(window.locator('.page-title')).toHaveText('直播互動控制台')
+    await expect(window.locator('.sidebar')).toHaveCount(0)
+    await expect(window.locator('#obs')).toBeVisible()
     await expect(window.locator('.connection-value')).toHaveText('互動服務未啟動')
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })

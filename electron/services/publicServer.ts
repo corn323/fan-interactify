@@ -1,12 +1,12 @@
 import type { NextFunction, Request, Response } from 'express'
-import type { WebSocket } from 'ws'
 import type { LiveState } from './liveState'
 import type { SessionToken } from './sessionToken'
+import type { WavingItemStore } from './wavingItemStore'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import express from 'express'
-import { WebSocketServer } from 'ws'
+import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
   applySecurityHeaders,
@@ -20,6 +20,7 @@ export interface PublicServerOptions {
   interactionDir: string
   liveState: LiveState
   sessionToken: SessionToken
+  wavingItems: WavingItemStore
   log: {
     info: (message: string, extra?: unknown) => void
     warn: (message: string, extra?: unknown) => void
@@ -87,6 +88,27 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'fan-interactify', devices: options.liveState.count })
+  })
+
+  app.get('/api/display-settings', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.json(options.wavingItems.snapshot())
+  })
+
+  app.get('/assets/waving-item', (_req, res) => {
+    try {
+      const asset = options.wavingItems.readCurrentAsset()
+      res.setHeader('Cache-Control', 'private, max-age=86400')
+      res.type(asset.contentType).send(asset.data)
+    }
+    catch (error) {
+      options.log.error('無法讀取應援物圖片', {
+        message: error instanceof Error
+          ? error.message
+          : String(error),
+      })
+      res.status(404).type('text/plain').send('Not found')
+    }
   })
 
   app.get('/', (_req, res) => {
@@ -157,6 +179,10 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     }
     clients.set(socket, meta)
     socket.send(JSON.stringify({ type: 'welcome', id: device.id, heartbeatMs: 4_000 }))
+    socket.send(JSON.stringify({
+      type: 'display',
+      display: options.wavingItems.snapshot(),
+    }))
 
     socket.on('pong', () => {
       meta.alive = true
@@ -210,22 +236,48 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     })
   })
 
-  const pingTimer = setInterval(() => {
-    for (const [socket, meta] of clients) {
-      if (!meta.alive) {
-        socket.terminate()
-        continue
-      }
-      meta.alive = false
-      try {
-        socket.ping()
-      }
-      catch {
-        socket.terminate()
-      }
+  let unsubscribeDisplay: (() => void) | null = null
+  let pingTimer: NodeJS.Timeout | null = null
+
+  function startBackgroundTasks(): void {
+    if (!unsubscribeDisplay) {
+      unsubscribeDisplay = options.wavingItems.subscribe((display) => {
+        const payload = JSON.stringify({ type: 'display', display })
+        for (const socket of clients.keys()) {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(payload)
+          }
+        }
+      })
     }
-  }, 25_000)
-  pingTimer.unref?.()
+    if (!pingTimer) {
+      pingTimer = setInterval(() => {
+        for (const [socket, meta] of clients) {
+          if (!meta.alive) {
+            socket.terminate()
+            continue
+          }
+          meta.alive = false
+          try {
+            socket.ping()
+          }
+          catch {
+            socket.terminate()
+          }
+        }
+      }, 25_000)
+      pingTimer.unref?.()
+    }
+  }
+
+  function stopBackgroundTasks(): void {
+    unsubscribeDisplay?.()
+    unsubscribeDisplay = null
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+  }
 
   return {
     port: options.port,
@@ -233,6 +285,7 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     isRunning: () => httpServer.listening,
     start: () => new Promise<void>((resolve, reject) => {
       const onListening = (): void => {
+        startBackgroundTasks()
         options.log.info(`公開伺服器已啟動於 ${host}:${options.port}`)
         resolve()
       }
@@ -244,7 +297,7 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
       httpServer.listen(options.port, host)
     }),
     stop: () => new Promise<void>((resolve) => {
-      clearInterval(pingTimer)
+      stopBackgroundTasks()
       for (const socket of clients.keys()) {
         try {
           socket.close(1001, 'server shutting down')
@@ -253,7 +306,7 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
           socket.terminate()
         }
       }
-      wss.close()
+      // Keep the WebSocketServer open so the service can be restarted in place.
       if (!httpServer.listening) {
         resolve()
         return

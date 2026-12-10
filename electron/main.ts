@@ -20,6 +20,7 @@ import {
   rendererDir,
   simulatorDir,
   userDatabaseFile,
+  wavingItemsDir,
 } from './paths'
 import { createAppService } from './services/appService'
 import { openDatabase } from './services/database'
@@ -265,6 +266,7 @@ async function bootstrap(): Promise<void> {
     localPort: LOCAL_PORT,
     audienceDir: audienceDir(),
     interactionDir: interactionPageDir(),
+    wavingItemsDir: wavingItemsDir(),
     simulatorDir: simulatorDir(),
     devMode: !app.isPackaged,
     mockTunnel: process.env.NODE_ENV === 'test' && process.env.FAN_INTERACTIFY_MOCK_TUNNEL === '1',

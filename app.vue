@@ -10,12 +10,9 @@ const { initialized, bridgeReady } = useAppBridge()
     <div v-if="initialized && !bridgeReady" class="browser-banner" role="status">
       目前是瀏覽器開發預覽，桌面功能尚未連線。請使用 <code>npm run dev</code> 開啟 Electron 視窗。
     </div>
-    <div class="app-main">
-      <AppSidebar />
-      <main class="app-content">
-        <NuxtPage />
-      </main>
-    </div>
+    <main class="app-content">
+      <NuxtPage />
+    </main>
   </div>
 </template>
 

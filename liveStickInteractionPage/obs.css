@@ -56,7 +56,7 @@ body {
   transform: rotate(0deg);
   transform-origin: 50% 88%;
   transition: transform 0.18s cubic-bezier(0.22, 0.8, 0.24, 1);
-  filter: drop-shadow(0 0 14px rgba(125, 211, 252, 0.42));
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--stick-color, #7dd3fc) 45%, transparent));
   will-change: transform;
   user-select: none;
   -webkit-user-drag: none;

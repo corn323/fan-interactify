@@ -111,6 +111,17 @@ test('device orientation flows through the public WebSocket into LiveState and O
       return document.querySelector('#stage .device img')?.getAttribute('style') ?? ''
     }), { timeout: 15_000 }).toContain('rotate(18deg)')
 
+    await window.getByRole('button', { name: '愛心應援棒' }).click()
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelector('#stage .device img')?.getAttribute('src') ?? ''
+    }), { timeout: 15_000 }).toContain('/assets/waving-item')
+    await expect.poll(async () => audienceOne.evaluate(() => {
+      return document.querySelector('#stick')?.getAttribute('src') ?? ''
+    }), { timeout: 15_000 }).toContain('/assets/waving-item')
+    const syncedAsset = await fetch('http://127.0.0.1:3002/assets/waving-item')
+    expect(syncedAsset.headers.get('content-type')).toContain('image/svg+xml')
+    expect(await syncedAsset.text()).toContain('#7dd3fc')
+
     await tilt(audienceOne, -40)
     await expect.poll(async () => (await state()).devices[0]?.rotation, { timeout: 15_000 }).toBe(-1)
     await expect.poll(async () => obsPage.evaluate(() => {
@@ -131,6 +142,10 @@ test('device orientation flows through the public WebSocket into LiveState and O
     await expect.poll(async () => (await state()).devices.length, { timeout: 15_000 }).toBe(2)
     await expect.poll(async () => obsPage.evaluate(() => {
       return document.querySelectorAll('#stage .device').length
+    }), { timeout: 15_000 }).toBe(2)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      const styles = Array.from(document.querySelectorAll('#stage .device img')).map(image => image.getAttribute('style') ?? '')
+      return new Set(styles).size
     }), { timeout: 15_000 }).toBe(2)
 
     await closeWindow(audienceTwo)

@@ -1,17 +1,50 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+export type WavingItemPreset = 'classic' | 'heart' | 'star' | 'fan' | 'custom'
+
+export interface WavingItemSettings {
+  preset: WavingItemPreset
+  color: string
+  size: number
+  swingAmplitude: number
+  customAssetId: string | null
+}
+
 export interface AppSettings {
   theme: ThemeMode
+  wavingItem: WavingItemSettings
 }
 
 export interface SettingsPatch {
   theme?: ThemeMode
+  wavingItem?: WavingItemSettings
 }
+
+export type RendererWavingItemAsset
+  = | { kind: 'svg', svg: string }
+    | { kind: 'image', dataUrl: string }
 
 export interface PublicSettings extends AppSettings {}
 
 export interface StoredSettings extends AppSettings {}
 
+export const DEFAULT_WAVING_ITEM: WavingItemSettings = {
+  preset: 'classic',
+  color: '#7dd3fc',
+  size: 1,
+  swingAmplitude: 1,
+  customAssetId: null,
+}
+
 export const DEFAULT_SETTINGS: StoredSettings = {
   theme: 'system',
+  wavingItem: { ...DEFAULT_WAVING_ITEM },
+}
+
+export function wavingItemEquals(a: WavingItemSettings, b: WavingItemSettings): boolean {
+  return a.preset === b.preset
+    && a.color === b.color
+    && a.size === b.size
+    && a.swingAmplitude === b.swingAmplitude
+    && a.customAssetId === b.customAssetId
 }

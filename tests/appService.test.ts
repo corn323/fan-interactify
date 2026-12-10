@@ -3,6 +3,8 @@ import type { PublicServer } from '../electron/services/publicServer'
 import type { CreatedShortUrl } from '../electron/services/shortUrl'
 import type { TunnelController } from '../electron/services/tunnel'
 import type { AppRuntimeState } from '../types/ipc'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppService } from '../electron/services/appService'
 import { openDatabase } from '../electron/services/database'
@@ -10,6 +12,7 @@ import { LiveState } from '../electron/services/liveState'
 import { SessionToken } from '../electron/services/sessionToken'
 import { SettingsStore } from '../electron/services/settings'
 import { ShortUrlManager } from '../electron/services/shortUrl'
+import { WavingItemStore } from '../electron/services/wavingItemStore'
 
 const silentLogger = {
   info: () => {},
@@ -45,6 +48,7 @@ interface Harness {
   localServer: LocalServer
   publicServer: PublicServer
   session: SessionToken
+  wavingItems: WavingItemStore
   close: () => Promise<void>
 }
 
@@ -105,6 +109,12 @@ async function createHarness(options: {
     logger: silentLogger,
   })
 
+  const wavingItems = new WavingItemStore({
+    publicDir: path.join(process.cwd(), 'server', 'public'),
+    assetsDir: path.join(os.tmpdir(), 'fan-interactify-test-waving-items'),
+    getSettings: () => settings.get().wavingItem,
+  })
+
   const service = new AppService({
     settings,
     liveState: new LiveState(),
@@ -113,6 +123,7 @@ async function createHarness(options: {
     sessionToken: session,
     tunnel,
     shortUrl,
+    wavingItems,
     db,
     logger: silentLogger,
     publicPort: 3001,
@@ -125,6 +136,7 @@ async function createHarness(options: {
     localServer,
     publicServer,
     session,
+    wavingItems,
     close: async () => {
       await service.shutdown()
       db.close()
@@ -248,6 +260,29 @@ describe('appService lifecycle', () => {
     expect(service.getJoinUrl()).toBe(`https://demo.trycloudflare.com/?t=${session.current()}`)
     expect(service.getState().service.status).toBe('running')
     expect(service.getState().tunnel.status).toBe('online')
+  })
+
+  it('notifies display listeners for waving item changes but not for theme changes', async () => {
+    const { service, wavingItems } = await harness()
+    const seen: string[] = []
+    wavingItems.subscribe((snapshot) => {
+      seen.push(snapshot.preset)
+    })
+
+    await service.saveSettings({ theme: 'dark' })
+    expect(seen).toEqual([])
+
+    await service.saveSettings({
+      wavingItem: {
+        preset: 'heart',
+        color: '#c58e9d',
+        size: 1.2,
+        swingAmplitude: 1,
+        customAssetId: null,
+      },
+    })
+    expect(seen).toEqual(['heart'])
+    expect(wavingItems.snapshot().preset).toBe('heart')
   })
 
   it('does not call the short URL API twice for the same URL', async () => {

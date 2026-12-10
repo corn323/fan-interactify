@@ -44,6 +44,10 @@ export function userDatabaseFile(): string {
   return path.join(app.getPath('userData'), 'fan-interactify.db')
 }
 
+export function wavingItemsDir(): string {
+  return path.join(app.getPath('userData'), 'waving-items')
+}
+
 export function legacyDatabaseCandidates(): string[] {
   const candidates = new Set<string>()
   if (app.isPackaged) {

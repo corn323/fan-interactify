@@ -1,7 +1,8 @@
 import type { AppRuntimeState, AppVersionInfo, BridgeApi } from '~/types/ipc'
-import type { PublicSettings, SettingsPatch, ThemeMode } from '~/types/settings'
+import type { PublicSettings, RendererWavingItemAsset, SettingsPatch, ThemeMode } from '~/types/settings'
 import type { ShortUrlState } from '~/types/shortUrl'
 import { computed, ref, watch } from 'vue'
+import { DEFAULT_WAVING_ITEM } from '~/types/settings'
 import { IDLE_SHORT_URL } from '~/types/shortUrl'
 
 const THEME_STORAGE_KEY = 'fan-interactify-theme'
@@ -27,6 +28,7 @@ const defaultState: AppRuntimeState = {
 
 const defaultSettings: PublicSettings = {
   theme: 'system',
+  wavingItem: { ...DEFAULT_WAVING_ITEM },
 }
 
 const state = ref<AppRuntimeState>(defaultState)
@@ -298,6 +300,31 @@ async function clearLegacy(): Promise<boolean> {
   return result
 }
 
+async function getWavingItemAsset(): Promise<RendererWavingItemAsset | null> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return null
+  }
+  try {
+    return await bridge.wavingItem.getAsset()
+  }
+  catch {
+    return null
+  }
+}
+
+async function importWavingItemImage(): Promise<PublicSettings | null> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return null
+  }
+  const next = await bridge.wavingItem.importImage()
+  if (next) {
+    applySettings(next)
+  }
+  return next
+}
+
 async function toggleTheme(): Promise<void> {
   const dark = resolveDark(settings.value.theme)
   await saveSettings({
@@ -358,6 +385,8 @@ export function useAppBridge() {
     clearDevices,
     resetSettings,
     clearLegacy,
+    getWavingItemAsset,
+    importWavingItemImage,
     saveSettings,
     toggleTheme,
     openExternal,

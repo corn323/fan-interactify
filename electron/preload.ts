@@ -35,6 +35,10 @@ const bridge: BridgeApi = {
   devices: {
     clear: () => invoke(IPC_CHANNELS.devicesClear),
   },
+  wavingItem: {
+    getAsset: () => invoke(IPC_CHANNELS.wavingItemGetAsset),
+    importImage: () => invoke(IPC_CHANNELS.wavingItemImportImage),
+  },
   data: {
     resetSettings: confirm => invoke(IPC_CHANNELS.dataResetSettings, confirm),
     clearLegacy: confirm => invoke(IPC_CHANNELS.dataClearLegacy, confirm),

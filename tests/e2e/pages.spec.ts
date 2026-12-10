@@ -80,7 +80,7 @@ test('serves audience and OBS pages and rejects unauthorized sockets', async () 
   let socket: WebSocket | null = null
   try {
     const window = await app.firstWindow()
-    await expect(window.locator('.page-title')).toHaveText('讓觀眾加入你的互動')
+    await expect(window.locator('.page-title')).toHaveText('直播互動控制台')
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
 
@@ -124,6 +124,29 @@ test('serves audience and OBS pages and rejects unauthorized sockets', async () 
 
     const obs = await fetch('http://127.0.0.1:3001/interactionPage')
     expect(await obs.text()).toContain('obs.js')
+
+    for (const origin of ['http://127.0.0.1:3001', 'http://127.0.0.1:3002']) {
+      const displayResponse = await fetch(`${origin}/api/display-settings`)
+      expect(displayResponse.status).toBe(200)
+      const display = await displayResponse.json() as {
+        preset: string
+        color: string
+        imageUrl: string
+        version: number
+      }
+      expect(display.preset).toBe('classic')
+      expect(display.color).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(display.imageUrl).toMatch(/^\/assets\/waving-item\?v=\d+$/)
+      expect(JSON.stringify(display)).not.toContain(':\\')
+
+      const asset = await fetch(`${origin}/assets/waving-item`)
+      expect(asset.status).toBe(200)
+      expect(asset.headers.get('content-type')).toContain('image/png')
+      expect((await asset.arrayBuffer()).byteLength).toBeGreaterThan(0)
+
+      const legacy = await fetch(`${origin}/lightStick.png`)
+      expect(legacy.status).toBe(200)
+    }
 
     const publicState = await fetch('http://127.0.0.1:3001/api/state')
     expect(publicState.status).toBe(404)

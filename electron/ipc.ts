@@ -2,11 +2,13 @@ import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import type { AppVersionInfo } from '../types/ipc'
 import type { AppService } from './services/appService'
 import type { AppDatabase } from './services/database'
+import fs from 'node:fs'
 import process from 'node:process'
-import { app, ipcMain, shell } from 'electron'
-import { z } from 'zod'
+import { app, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { IPC_CHANNELS } from '../types/ipc'
 import { isTrustedSender, parseExternalUrl } from './security'
+import { MAX_WAVING_ITEM_BYTES, validateWavingItemImage } from './services/imageValidation'
+import { settingsPatchSchema } from './services/settings'
 import { hideWindowToTray } from './windowVisibility'
 
 export interface IpcContext {
@@ -20,9 +22,12 @@ export interface IpcContext {
   }
 }
 
-const settingsPatchSchema = z.object({
-  theme: z.enum(['light', 'dark', 'system']).optional(),
-}).strict()
+const IMAGE_DIALOG_FILTERS = [
+  {
+    name: '應援物圖片',
+    extensions: ['png', 'webp'],
+  },
+]
 
 export function registerIpcHandlers(context: IpcContext): () => void {
   const channels: string[] = []
@@ -74,6 +79,45 @@ export function registerIpcHandlers(context: IpcContext): () => void {
   handle(IPC_CHANNELS.tunnelStart, () => context.appService.startTunnel())
   handle(IPC_CHANNELS.tunnelRestart, () => context.appService.restartTunnel())
   handle(IPC_CHANNELS.devicesClear, () => context.appService.clearDevices())
+  handle(IPC_CHANNELS.wavingItemGetAsset, () => context.appService.getWavingItemAsset())
+  handle(IPC_CHANNELS.wavingItemImportImage, async () => {
+    const win = context.getMainWindow()
+    const selection = win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, {
+          title: '選擇應援物圖片',
+          filters: IMAGE_DIALOG_FILTERS,
+          properties: ['openFile'],
+        })
+      : await dialog.showOpenDialog({
+          title: '選擇應援物圖片',
+          filters: IMAGE_DIALOG_FILTERS,
+          properties: ['openFile'],
+        })
+    const file = selection.filePaths[0]
+    if (selection.canceled || !file) {
+      return null
+    }
+    const stat = fs.statSync(file)
+    if (stat.size > MAX_WAVING_ITEM_BYTES) {
+      throw new Error('圖片超過 3 MB，請先壓縮或改用較小的檔案。')
+    }
+    const buffer = fs.readFileSync(file)
+    const validation = validateWavingItemImage(buffer)
+    if (!validation.ok) {
+      throw new Error(validation.message)
+    }
+    if (validation.info.type === 'png') {
+      const image = nativeImage.createFromBuffer(buffer)
+      if (image.isEmpty()) {
+        throw new Error('這個 PNG 圖片無法解碼，請重新選擇。')
+      }
+      const size = image.getSize()
+      if (size.width !== validation.info.width || size.height !== validation.info.height) {
+        throw new Error('圖片尺寸資訊不一致，請重新選擇。')
+      }
+    }
+    return context.appService.importWavingItemImage(buffer)
+  })
   handle(IPC_CHANNELS.dataResetSettings, (_event, confirm) => {
     if (confirm !== true) {
       throw new Error('confirmation_required')

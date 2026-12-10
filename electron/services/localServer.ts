@@ -2,6 +2,7 @@ import type { Request } from 'express'
 import type { LiveSnapshot } from '../../types/live'
 import type { LiveState } from './liveState'
 import type { SessionToken } from './sessionToken'
+import type { WavingItemStore } from './wavingItemStore'
 import http from 'node:http'
 import path from 'node:path'
 import express from 'express'
@@ -19,6 +20,7 @@ export interface LocalServerOptions {
   devMode?: boolean
   liveState: LiveState
   sessionToken: SessionToken
+  wavingItems: WavingItemStore
   log: {
     info: (message: string, extra?: unknown) => void
     warn: (message: string, extra?: unknown) => void
@@ -74,16 +76,24 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
     return loopback && forwarded === undefined
   }
 
-  const unsubscribe = options.liveState.subscribe((snapshot) => {
-    lastSnapshot = snapshot
-    if (pendingBroadcast) {
+  let unsubscribeLive: (() => void) | null = null
+
+  function startLiveSubscription(): void {
+    if (unsubscribeLive) {
       return
     }
-    pendingBroadcast = setTimeout(() => {
-      pendingBroadcast = null
-      broadcast({ type: 'devices', snapshot: lastSnapshot })
-    }, 40)
-  })
+    lastSnapshot = options.liveState.snapshot()
+    unsubscribeLive = options.liveState.subscribe((snapshot) => {
+      lastSnapshot = snapshot
+      if (pendingBroadcast) {
+        return
+      }
+      pendingBroadcast = setTimeout(() => {
+        pendingBroadcast = null
+        broadcast({ type: 'devices', snapshot: lastSnapshot })
+      }, 40)
+    })
+  }
 
   function send(socket: WebSocket, payload: unknown): void {
     if (socket.readyState === WebSocket.OPEN) {
@@ -165,6 +175,27 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
     res.sendFile(path.join(options.audienceDir, 'lightStick.png'))
   })
 
+  app.get('/api/display-settings', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.json(options.wavingItems.snapshot())
+  })
+
+  app.get('/assets/waving-item', (_req, res) => {
+    try {
+      const asset = options.wavingItems.readCurrentAsset()
+      res.setHeader('Cache-Control', 'private, max-age=86400')
+      res.type(asset.contentType).send(asset.data)
+    }
+    catch (error) {
+      options.log.error('無法讀取應援物圖片', {
+        message: error instanceof Error
+          ? error.message
+          : String(error),
+      })
+      res.status(404).type('text/plain').send('Not found')
+    }
+  })
+
   app.get('/qr.svg', async (_req, res) => {
     try {
       const svg = await qrSvg()
@@ -222,23 +253,52 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
       type: 'init',
       url: publicUrl,
       snapshot: lastSnapshot,
+      display: options.wavingItems.snapshot(),
       qrVersion: Date.now(),
     })
     socket.on('close', () => clients.delete(socket))
     socket.on('error', () => clients.delete(socket))
   })
 
-  const pingTimer = setInterval(() => {
-    for (const client of clients) {
-      try {
-        client.ping()
-      }
-      catch {
-        client.terminate()
-      }
+  let unsubscribeDisplay: (() => void) | null = null
+  let pingTimer: NodeJS.Timeout | null = null
+
+  function startBackgroundTasks(): void {
+    startLiveSubscription()
+    if (!unsubscribeDisplay) {
+      unsubscribeDisplay = options.wavingItems.subscribe((display) => {
+        broadcast({ type: 'display', display })
+      })
     }
-  }, 25_000)
-  pingTimer.unref?.()
+    if (!pingTimer) {
+      pingTimer = setInterval(() => {
+        for (const client of clients) {
+          try {
+            client.ping()
+          }
+          catch {
+            client.terminate()
+          }
+        }
+      }, 25_000)
+      pingTimer.unref?.()
+    }
+  }
+
+  function stopBackgroundTasks(): void {
+    unsubscribeLive?.()
+    unsubscribeLive = null
+    unsubscribeDisplay?.()
+    unsubscribeDisplay = null
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+    if (pendingBroadcast) {
+      clearTimeout(pendingBroadcast)
+      pendingBroadcast = null
+    }
+  }
 
   return {
     port: options.port,
@@ -260,6 +320,7 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
     getJoinUrl: () => joinUrl(),
     start: () => new Promise<void>((resolve, reject) => {
       const onListening = (): void => {
+        startBackgroundTasks()
         options.log.info(`本機控制伺服器已啟動於 ${host}:${options.port}`)
         resolve()
       }
@@ -271,12 +332,7 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
       httpServer.listen(options.port, host)
     }),
     stop: () => new Promise<void>((resolve) => {
-      unsubscribe()
-      clearInterval(pingTimer)
-      if (pendingBroadcast) {
-        clearTimeout(pendingBroadcast)
-        pendingBroadcast = null
-      }
+      stopBackgroundTasks()
       for (const client of clients) {
         try {
           client.close(1001, 'server shutting down')
@@ -286,7 +342,7 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
         }
       }
       clients.clear()
-      wss.close()
+      // Keep the WebSocketServer open so the service can be restarted in place.
       if (!httpServer.listening) {
         resolve()
         return

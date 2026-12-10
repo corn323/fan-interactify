@@ -1,5 +1,5 @@
 import type { LiveSnapshot } from './live'
-import type { PublicSettings, SettingsPatch, ThemeMode } from './settings'
+import type { PublicSettings, RendererWavingItemAsset, SettingsPatch, ThemeMode } from './settings'
 import type { ShortUrlState } from './shortUrl'
 
 export type ServiceStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
@@ -56,6 +56,10 @@ export interface BridgeApi {
   devices: {
     clear: () => Promise<AppRuntimeState>
   }
+  wavingItem: {
+    getAsset: () => Promise<RendererWavingItemAsset | null>
+    importImage: () => Promise<PublicSettings | null>
+  }
   data: {
     resetSettings: (confirm: boolean) => Promise<PublicSettings>
     clearLegacy: (confirm: boolean) => Promise<boolean>
@@ -87,6 +91,8 @@ export const IPC_CHANNELS = {
   tunnelStart: 'tunnel:start',
   tunnelRestart: 'tunnel:restart',
   devicesClear: 'devices:clear',
+  wavingItemGetAsset: 'waving-item:get-asset',
+  wavingItemImportImage: 'waving-item:import-image',
   dataResetSettings: 'data:reset-settings',
   dataClearLegacy: 'data:clear-legacy',
   windowMinimize: 'window:minimize',

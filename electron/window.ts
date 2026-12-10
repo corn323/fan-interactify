@@ -23,7 +23,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     closable: true,
     fullscreenable: false,
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1a17' : '#f2f0ea',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#292326' : '#f8f2f1',
     icon: options.icon,
     title: 'Fan-Interactify',
     webPreferences: {

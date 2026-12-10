@@ -61,6 +61,51 @@
   let targetAngle = 0
   let currentAngle = 0
   let animationFrame = 0
+  let swingAmplitude = 1
+  let imageFallback = false
+
+  function applyDisplay(next) {
+    if (!next || typeof next !== 'object') {
+      return
+    }
+    swingAmplitude = typeof next.swingAmplitude === 'number'
+      ? Math.max(0.4, Math.min(1.8, next.swingAmplitude))
+      : 1
+    if (stickEl) {
+      if (typeof next.imageUrl === 'string' && next.imageUrl && stickEl.getAttribute('src') !== next.imageUrl) {
+        imageFallback = false
+        stickEl.src = next.imageUrl
+      }
+      stickEl.style.setProperty('--stick-scale', String(typeof next.size === 'number'
+        ? next.size
+        : 1))
+      if (typeof next.color === 'string') {
+        stickEl.style.setProperty('--stick-color', next.color)
+      }
+    }
+  }
+
+  function loadDisplay() {
+    fetch('/api/display-settings', { cache: 'no-store' })
+      .then(response => response.ok
+        ? response.json()
+        : null)
+      .then(applyDisplay)
+      .catch(() => {
+        // Keep the default light stick when display settings are unavailable.
+      })
+  }
+
+  if (stickEl) {
+    stickEl.addEventListener('error', () => {
+      if (imageFallback) {
+        return
+      }
+      imageFallback = true
+      stickEl.src = '/lightStick.png'
+    })
+  }
+  loadDisplay()
 
   function setStatus(state, text) {
     if (!statusEl || !statusTextEl) {
@@ -134,8 +179,17 @@
       setStatus('online', '已連線')
       startHeartbeat()
     })
-    ws.addEventListener('message', () => {
-      // The server only needs heartbeats and motion data from this page.
+    ws.addEventListener('message', (event) => {
+      let message = null
+      try {
+        message = JSON.parse(event.data)
+      }
+      catch {
+        return
+      }
+      if (message && message.type === 'display') {
+        applyDisplay(message.display)
+      }
     })
     ws.addEventListener('close', () => {
       stopHeartbeat()
@@ -181,7 +235,7 @@
       noteEl.hidden = true
     }
     const gamma = clamp(effectiveGamma(event), -90, 90)
-    targetAngle = clamp(gamma * 0.62, -28, 28)
+    targetAngle = clamp(gamma * 0.62 * swingAmplitude, -40, 40)
 
     const direction = gamma > 12
       ? 1
