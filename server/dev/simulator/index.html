@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fan-Interactify・方向感測模擬器</title>
+  <link rel="stylesheet" href="/simulator/simulator.css">
+</head>
+<body>
+  <main class="simulator">
+    <header>
+      <p class="eyebrow">開發工具</p>
+      <h1>方向感測模擬器</h1>
+      <p class="lede">透過電腦模擬手機方向感測，資料會經由與觀眾頁相同的 WebSocket 協定送出。</p>
+    </header>
+
+    <section class="readout" aria-live="polite">
+      <span class="readout-label">目前角度</span>
+      <span class="readout-value" id="angle">0°</span>
+    </section>
+
+    <section class="controls" aria-label="角度控制">
+      <button class="btn" type="button" id="left">左傾</button>
+      <button class="btn primary" type="button" id="center">回正</button>
+      <button class="btn" type="button" id="right">右傾</button>
+    </section>
+
+    <label class="slider-label" for="angle-range">-45° 到 +45°</label>
+    <input id="angle-range" class="slider" type="range" min="-45" max="45" step="1" value="0">
+
+    <dl class="status-list">
+      <div class="status-row">
+        <dt>WebSocket</dt>
+        <dd id="ws-status" data-state="idle">尚未連線</dd>
+      </div>
+      <div class="status-row">
+        <dt>傳送角度</dt>
+        <dd id="sent-angle">—</dd>
+      </div>
+      <div class="status-row">
+        <dt>裝置狀態</dt>
+        <dd id="device-status">—</dd>
+      </div>
+      <div class="status-row">
+        <dt>線上裝置</dt>
+        <dd id="device-count">0</dd>
+      </div>
+    </dl>
+
+    <p class="note" id="error" hidden></p>
+  </main>
+  <script src="/simulator/simulator.js"></script>
+</body>
+</html>

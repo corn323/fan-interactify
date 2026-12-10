@@ -1,81 +1,344 @@
+<script setup lang="ts">
+import { useAppBridge } from '~/plugins/appBridge'
+
+useHead({ title: 'Fan-Interactify・首頁' })
+
+const { version } = useAppBridge()
+
+const features = [
+  {
+    title: '手機感測互動',
+    text: '觀眾掃描 QR Code 加入，傾斜手機就能揮舞應援物。',
+    icon: 'phone',
+  },
+  {
+    title: '多人即時同步',
+    text: '多位觀眾同時參與，動作透過 WebSocket 即時彙整。',
+    icon: 'users',
+  },
+  {
+    title: 'OBS 透明畫面',
+    text: '把互動頁加進 OBS 的瀏覽器來源，透明背景直接進直播。',
+    icon: 'frame',
+  },
+  {
+    title: '自訂應援物',
+    text: '使用經典螢光棒，或匯入自己的 PNG / WebP 圖片。',
+    icon: 'image',
+  },
+] as const
+</script>
+
 <template>
-    <div class="d-flex flex-column justify-center align-center" style=" height: 100vh; background-color: #f3e8e8;">
-        <h1>說明頁面</h1>
-        <sakura />
-        <ul>
-            <li>出現此畫面代表此程式已正常開啟</li>
-            <li>觀眾們的頁面只支援手機或平板，電腦進入無法正常體驗</li>
-            <li>請提醒觀眾如果為：蘋果手機、平板請點選畫面中的允許方向訪問權限，不然會無法使用</li>
-            <li>
-                <v-tooltip location="top">
-                    <template #activator="{ props }">
-                        <span v-bind="props">請提醒觀眾首次開啟網站時需點一下「Visit Site」(滑鼠靠近獲取更詳細說明)</span>
-                    </template>
-                    <span>
-                        這是 Ngrok 的防濫用設計，不過主播可以花錢訂閱 Ngrok ，這樣就能夠可移除這個步驟。<br>或者等我(作者本人)有空升級此軟體後就不會有這問題。
-                    </span>
-                </v-tooltip>
-            </li>
-            <li>
-                <v-tooltip location="top">
-                    <template #activator="{ props }">
-                        <span v-bind="props">
-                            QR Code 是根據 Ngrok 網址產生的。(滑鼠靠近獲取更詳細說明)
-                        </span>
-                    </template>
-                    <span>如果有觀眾不能掃描的話，歡迎使用我(作者本人)的短網址功能(右方按鈕1)來縮短網址(右方按鈕2)後放在直播間釘選</span>
-                </v-tooltip>
-                <v-btn @click="copyText('https://shorten.corn323.com')">
-                    複製短網址網站連結
-                </v-btn>
-                &nbsp;
-                <v-btn @click="getUrlandCopy()">複製超醜連結</v-btn>
-            </li>
-            <li>若OBS無畫面請重新擷取</li>
-            <li>OBS擷取此工具時，請選擇瀏覽器，並填入以下參數</li>
-            <li>網址：http://localhost:3001/interactionPage <v-btn
-                    @click="copyText('http://localhost:3001/interactionPage')">點我複製此連結</v-btn></li>
-            <li>預設寬度：1920</li>
-            <li>預設高度：1000</li>
-            <li>自訂CSS：無須調整，使用OBS預設即可 <v-btn
-                    @click="copyText(`body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }`)">若無預設值，點我複製</v-btn>
-            </li>
-        </ul>
-    </div>
+  <div class="home">
+    <main class="home-main">
+      <section class="home-hero">
+        <span class="hero-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M11 21h2M12 17v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            <path d="M12 3v11" stroke="currentColor" stroke-width="4.6" stroke-linecap="round" opacity=".28" />
+            <path d="M12 3v11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+            <circle cx="17.4" cy="5.4" r="1.15" fill="currentColor" />
+            <circle cx="20" cy="8.4" r=".8" fill="currentColor" opacity=".65" />
+            <circle cx="6.2" cy="4.6" r=".85" fill="currentColor" opacity=".65" />
+          </svg>
+        </span>
+
+        <p class="hero-eyebrow">
+          Fan-Interactify
+          <span class="tag">v{{ version?.app ?? '2.0.0' }}</span>
+        </p>
+
+        <h1 class="home-title">
+          讓觀眾的應援，即時出現在直播畫面
+        </h1>
+
+        <p class="home-lede">
+          免費的直播觀眾互動應援工具<br>
+          觀眾用手機掃描 QR Code 加入，傾斜手機就能控制螢光棒<br>
+          多位觀眾的動作會即時同步到 OBS 的透明互動畫面<br>
+          公開連線可用免架設的 Quick Tunnel<br>
+          或透過 VPS 的 WebRTC 模式支援更多人同時參與
+        </p>
+
+        <div class="home-actions">
+          <NuxtLink class="btn primary lg" to="/settings">
+            開始使用
+          </NuxtLink>
+          <NuxtLink class="btn lg" to="/waving-items">
+            自訂螢光棒
+          </NuxtLink>
+        </div>
+      </section>
+
+      <section class="home-features" aria-label="主要功能">
+        <article v-for="feature in features" :key="feature.title" class="home-feature">
+          <svg v-if="feature.icon === 'phone'" class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="7" y="2.5" width="10" height="19" rx="2.4" stroke="currentColor" stroke-width="1.6" />
+            <path d="M10.4 18.6h3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <path d="M12 6v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".55" />
+          </svg>
+          <svg
+            v-else-if="feature.icon === 'users'" class="feature-icon" viewBox="0 0 24 24" fill="none"
+            aria-hidden="true"
+          >
+            <circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.6" />
+            <path
+              d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round"
+            />
+            <path
+              d="M15.5 5.4a3 3 0 0 1 0 5.2M17.5 14.8c1.6.7 2.7 2.1 3 4.2" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" opacity=".55"
+            />
+          </svg>
+          <svg
+            v-else-if="feature.icon === 'frame'" class="feature-icon" viewBox="0 0 24 24" fill="none"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4.5" width="18" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
+            <path d="M3 9h18" stroke="currentColor" stroke-width="1.6" opacity=".55" />
+            <path d="M8.5 13.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <svg v-else class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="9" cy="10" r="1.6" stroke="currentColor" stroke-width="1.4" />
+            <path
+              d="m4.5 17 5-4.6 3.4 3 2.8-2.4 3.8 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <h2 class="feature-title">
+            {{ feature.title }}
+          </h2>
+          <p class="feature-text">
+            {{ feature.text }}
+          </p>
+        </article>
+      </section>
+    </main>
+
+    <footer id="developer" class="home-footer">
+      <span>免費使用</span>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span>作者：玉米（corn323）</span>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <a href="https://web.corn323.com" target="_blank" rel="noreferrer">玉米的個人網站</a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/corn323/fan-interactify" target="_blank" rel="noreferrer">本專案原始碼</a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span>Fan-Interactify 版本：{{ version?.app ?? '2.0.0' }}</span>
+    </footer>
+  </div>
 </template>
 
-<script setup>
-// @ts-ignore
-import Sakura from '~/components/Sakura.vue';
-function copyText(text) {
-    if (navigator.clipboard) {
-        copyText = (text) => {
-            navigator.clipboard.writeText(text);
-        }
-    } else {
-        copyText = (text) => {
-            const input = document.createElement('input');
-            input.setAttribute('value', text);
-            document.body.appendChild(input);
-            input.select();
-            document.execCommand('copy');
-            document.body.removeChild(input);
-        }
-    }
-    copyText(text);
-};
-async function getUrlandCopy() {
-    try {
-        const response = await fetch("http://localhost:3001/getUrl");
-        const url = await response.text();
-        copyText(url);
-    } catch (error) {
-        console.log(error);
-    }
-}
-</script>
 <style scoped>
-li {
-    height: 7vh;
+.home {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.home-main {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 30px;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 28px 32px;
+}
+
+.home-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 700px;
+  text-align: center;
+}
+
+.hero-mark {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 14px;
+  place-items: center;
+  border: 1px solid var(--accent-line);
+  border-radius: 13px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.hero-mark svg {
+  width: 25px;
+  height: 25px;
+}
+
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.home-title {
+  margin-top: 10px;
+  color: var(--text);
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  line-height: 1.28;
+}
+
+.home-lede {
+  max-width: 60ch;
+  margin-top: 12px;
+  color: var(--text-soft);
+  font-size: var(--fs-base);
+  line-height: 1.85;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.home-features {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+  border-block: 1px solid var(--line);
+}
+
+.home-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 16px 18px 18px;
+}
+
+.home-feature+.home-feature {
+  border-left: 1px solid var(--line);
+}
+
+.feature-icon {
+  width: 18px;
+  height: 18px;
+  margin-bottom: 3px;
+  color: var(--accent-strong);
+}
+
+.feature-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  letter-spacing: -0.005em;
+}
+
+.feature-text {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+
+.home-footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  scroll-margin-top: 20px;
+}
+
+.home-footer a {
+  color: var(--text-soft);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.home-footer a:hover {
+  color: var(--accent-strong);
+}
+
+.footer-sep {
+  color: var(--line-strong);
+}
+
+@media (max-width: 900px) {
+  .home-main {
+    padding: 24px 20px;
+  }
+
+  .home-features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-feature:nth-child(odd) {
+    border-left: none;
+  }
+
+  .home-feature:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 560px) {
+  .home-features {
+    grid-template-columns: 1fr;
+  }
+
+  .home-feature:nth-child(n) {
+    border-left: none;
+  }
+
+  .home-feature+.home-feature {
+    border-top: 1px solid var(--line);
+  }
+}
+
+@media (max-height: 690px) {
+  .home-main {
+    gap: 20px;
+    padding-block: 18px;
+  }
+
+  .hero-mark {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 10px;
+  }
+
+  .home-title {
+    margin-top: 6px;
+    font-size: clamp(24px, 2.8vw, 30px);
+  }
+
+  .home-lede {
+    margin-top: 8px;
+    line-height: 1.7;
+  }
+
+  .home-actions {
+    margin-top: 14px;
+  }
+
+  .home-feature {
+    padding-block: 12px 14px;
+  }
 }
 </style>
