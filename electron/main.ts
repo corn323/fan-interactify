@@ -1,213 +1,328 @@
-import { release } from 'os'
-import path from 'path'
-import express, { type Request, type Response, type NextFunction } from 'express'
-import rateLimit from 'express-rate-limit'
-import bodyParser from 'body-parser'
-import { BrowserWindow, app, ipcMain, shell } from 'electron'
-import { PrismaClient } from '@prisma/client';
-import ngrok from '@ngrok/ngrok';
+import type { AppService } from './services/appService'
+import type { AppDatabase } from './services/database'
+import type { SecretCodec } from './services/settings'
+import { Buffer } from 'node:buffer'
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { pathToFileURL } from 'node:url'
+import { app, BrowserWindow, dialog, nativeTheme, net, protocol, safeStorage, session } from 'electron'
+import { IPC_CHANNELS } from '../types/ipc'
+import { registerIpcHandlers } from './ipc'
+import { initLogger, logger } from './logger'
+import {
+  audienceDir,
+  cloudflaredBinary,
+  interactionPageDir,
+  legacyBackupDir,
+  legacyDatabaseCandidates,
+  preloadFile,
+  rendererDir,
+  userDatabaseFile,
+} from './paths'
+import { createAppService } from './services/appService'
+import { openDatabase } from './services/database'
+import { SettingsStore } from './services/settings'
+import { createMainWindow } from './window'
 
-const prisma = new PrismaClient()
-const server = express();
-const userDataPath = 'userData.db'
-let tokenInputWondow: BrowserWindow | null = null;
-let win: BrowserWindow | null = null
-const preload = path.join(__dirname, 'preload.js')
-const distPath = path.join(__dirname, '../.output/public')
-let ngrokListener: ngrok.Listener;
-let exePath = path.join(`${__dirname}/../`);
-process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
-if (app.isPackaged) {
-  process.env.DATABASE_URL = `file:${userDataPath}`
-  exePath = path.join(path.dirname(app.getPath("exe")))
+const PUBLIC_PORT = 3001
+const LOCAL_PORT = 3002
+
+const userDataOverride = process.env.FAN_INTERACTIFY_USER_DATA_DIR
+if (userDataOverride) {
+  app.setPath('userData', path.resolve(userDataOverride))
 }
-console.log(`exePath: ${exePath}`);
 
-const rateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 800,
-  message: '請不要發送太多請求',
-  keyGenerator: (req) => req.ip ?? ''
-})
-server.use(bodyParser.json());
-server.get('/', (req, res) => {
-  res.status(200).sendFile(path.join(exePath, 'fanInteraction.html'));
-})
-server.use('/interactionPage', internalOnlyMiddleware, express.static(path.join(exePath, 'liveStickInteractionPage')));
-server.get('/getUserData', internalOnlyMiddleware, async (req: Request, res: Response) => {
-  const data = await prisma.userData.findMany();
-  res.status(200).json(data);
-})
-server.get('/getUrl', internalOnlyMiddleware, async (req: Request, res: Response) => {
-  res.status(200).send(ngrokListener?.url());
-});
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+])
 
-server.post('/', rateLimiter, async (req: Request, res: Response) => {
-  const data = req.body
-  if (data && Object.keys(data).length > 0) {
-    const deviceID = Object.keys(data)[0]
-    const rotation = Number(data[deviceID])
+let mainWindow: BrowserWindow | null = null
+let appService: AppService | null = null
+let database: AppDatabase | null = null
+let disposeIpc: (() => void) | null = null
+let shuttingDown = false
+let shutdownComplete = false
+let devServerUrl: string | null = null
 
-    if (!deviceID || isNaN(rotation)) {
-      res.status(400).json({ message: '無效的 deviceID 或 rotation' })
+function broadcast(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(channel, payload)
     }
+  }
+}
 
+function iconPath(): string | undefined {
+  const candidates = [
+    path.join(rendererDir(), 'favicon.ico'),
+    path.join(app.getAppPath(), 'public', 'favicon.ico'),
+    path.join(process.resourcesPath, 'icon.ico'),
+  ]
+  return candidates.find(candidate => fs.existsSync(candidate))
+}
+
+function registerAppProtocol(): void {
+  const root = path.normalize(rendererDir())
+  protocol.handle('app', async (request) => {
     try {
-      await prisma.userData.upsert({
-        where: { id: deviceID }, // 只能用主鍵
-        update: {
-          Rotation: rotation,
-          // @ts-ignore
-          upDateAt: Date.now().toString(), // 儲存毫秒 timestamp 作為字串
-        },
-        create: {
-          id: deviceID,
-          Rotation: rotation,
-          // @ts-ignore
-          upDateAt: Date.now().toString(),
-        },
+      const url = new URL(request.url)
+      if (url.host !== 'fan-interactify') {
+        return new Response('Not found', { status: 404 })
+      }
+      let pathname = decodeURIComponent(url.pathname)
+      if (pathname === '' || pathname.endsWith('/')) {
+        pathname = `${pathname}index.html`
+      }
+      const target = path.normalize(path.join(root, pathname))
+      const relative = path.relative(root, target)
+      if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+      const file = fs.existsSync(target) && fs.statSync(target).isFile()
+        ? target
+        : path.join(root, 'index.html')
+      return await net.fetch(pathToFileURL(file).toString())
+    }
+    catch {
+      return new Response('Not found', { status: 404 })
+    }
+  })
+}
+
+function applyRendererCsp(): void {
+  if (!app.isPackaged) {
+    return
+  }
+  const policy = [
+    'default-src \'self\'',
+    'script-src \'self\' \'unsafe-inline\'',
+    'style-src \'self\' \'unsafe-inline\'',
+    'img-src \'self\' data:',
+    'font-src \'self\' data:',
+    'connect-src \'self\'',
+    'object-src \'none\'',
+    'base-uri \'none\'',
+    'form-action \'none\'',
+    'frame-ancestors \'none\'',
+  ].join('; ')
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [policy],
+      },
+    })
+  })
+}
+
+function createSecretCodec(): SecretCodec {
+  return {
+    isAvailable: async () => safeStorage.isAsyncEncryptionAvailable(),
+    encrypt: async plain => (await safeStorage.encryptStringAsync(plain)).toString('base64'),
+    decrypt: async (cipher) => {
+      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(cipher, 'base64'))
+      return decrypted.result
+    },
+  }
+}
+
+function openMainWindow(): BrowserWindow {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return mainWindow
+  }
+  const win = createMainWindow({
+    preload: preloadFile(),
+    rendererDir: rendererDir(),
+    devServerUrl,
+    icon: iconPath(),
+  })
+  mainWindow = win
+  win.on('maximize', () => broadcast(IPC_CHANNELS.maximizedEvent, true))
+  win.on('unmaximize', () => broadcast(IPC_CHANNELS.maximizedEvent, false))
+  win.on('closed', () => {
+    mainWindow = null
+  })
+  win.webContents.once('did-finish-load', () => {
+    if (appService) {
+      win.webContents.send(IPC_CHANNELS.stateEvent, appService.getState())
+    }
+  })
+  return win
+}
+
+async function bootstrap(): Promise<void> {
+  initLogger(app.getPath('userData'))
+  registerAppProtocol()
+  applyRendererCsp()
+  logger.info('應用程式啟動', {
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    platform: process.platform,
+  })
+
+  database = openDatabase({
+    file: userDatabaseFile(),
+    legacyFiles: legacyDatabaseCandidates(),
+    backupDir: legacyBackupDir(),
+  })
+  for (const imported of database.legacyImports()) {
+    logger.info('已匯入舊版裝置資料', imported)
+  }
+
+  const settings = new SettingsStore(database, createSecretCodec())
+  await settings.initialize()
+  nativeTheme.themeSource = settings.get().theme
+
+  devServerUrl = process.env.ELECTRON_RENDERER_URL ?? process.env.VITE_DEV_SERVER_URL ?? null
+
+  appService = createAppService({
+    db: database,
+    settings,
+    publicPort: PUBLIC_PORT,
+    localPort: LOCAL_PORT,
+    audienceDir: audienceDir(),
+    interactionDir: interactionPageDir(),
+    cloudflaredPath: cloudflaredBinary(),
+    logger,
+  })
+
+  appService.on('state', state => broadcast(IPC_CHANNELS.stateEvent, state))
+  appService.on('live', snapshot => broadcast(IPC_CHANNELS.liveEvent, snapshot))
+  appService.on('theme', (theme) => {
+    nativeTheme.themeSource = theme
+    broadcast(IPC_CHANNELS.themeEvent, theme)
+  })
+
+  const win = openMainWindow()
+  disposeIpc = registerIpcHandlers({
+    appService,
+    db: database,
+    devServerUrl,
+    getMainWindow: () => mainWindow,
+    logger,
+  })
+
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
+    callback(permission === 'clipboard-sanitized-write')
+  })
+  session.defaultSession.setPermissionCheckHandler((_contents, permission) => {
+    return permission === 'clipboard-sanitized-write'
+  })
+
+  win.once('ready-to-show', () => {
+    void appService?.initialize().catch((error: unknown) => {
+      logger.error('服務初始化失敗', {
+        message: error instanceof Error
+          ? error.message
+          : String(error),
       })
-
-      res.status(200).json({ message: '成功接收與更新資料' })
-    } catch (error) {
-      console.error('資料庫寫入錯誤:', error)
-      res.status(500).json({ message: '資料庫寫入失敗' })
-    }
-  } else {
-    res.status(400).json({ message: '無效的資料格式' })
-  }
-})
-
-function internalOnlyMiddleware(req: Request, res: Response, next: NextFunction) {
-  const clientIp = req.ip
-  const ngrokUrl: string = ngrokListener?.url()!;
-  if (clientIp?.startsWith(ngrokUrl)) {
-    res.status(403).send('Forbidden');
-  }
-  next();
+    })
+  })
 }
 
-
-async function startNgrokAndApp(token: string) {
+async function shutdown(): Promise<void> {
+  if (shuttingDown) {
+    return
+  }
+  shuttingDown = true
+  logger.info('正在關閉應用程式並釋放資源')
   try {
-    server.listen(3001, () => {
-      console.log('Express已成功運行，網址為:http://localhost:3001');
-    });
-    ngrokListener = await ngrok.forward({
-      addr: 3001,
-      authtoken: token
-    });
-
-    setInterval(async () => {
-      const now = Date.now();
-      const tenMinutesAgo = now - 10 * 60 * 1000;
-
-      await prisma.userData.deleteMany({
-        where: {
-          // @ts-ignore
-          upDateAt: {
-            lt: tenMinutesAgo.toString(), // 比較字串
-          },
-        },
-      });
-    }, 1000 * 60);
-
-
-    try {
-      await createWindow();
-      tokenInputWondow?.close();
-    } catch (error) {
-      console.error('啟動主視窗錯誤:', error);
-    }
-  } catch (error) {
-    console.error('Ngrok 啟動錯誤:', error);
+    disposeIpc?.()
+    disposeIpc = null
+    await appService?.shutdown()
   }
-}
-
-async function showTokenInputWindow() {
-  await prisma.userData.deleteMany();
-  tokenInputWondow = new BrowserWindow({
-    minWidth: 800,
-    minHeight: 600,
-    autoHideMenuBar: true,
-    icon: path.join(__dirname, '../public/favicon.ico'),
-    webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: true,
-      preload: preload,
-    }
-  });
-
-  if (app.isPackaged) {
-    tokenInputWondow.loadFile(path.join(distPath, 'ngrokTokenPage.html'))
-  } else {
-    tokenInputWondow.loadFile(path.join('./public/ngrokTokenPage.html'))
+  catch (error) {
+    logger.error('關閉服務時發生錯誤', {
+      message: error instanceof Error
+        ? error.message
+        : String(error),
+    })
   }
-}
-
-async function createWindow() {
-  win = new BrowserWindow({
-    minWidth: 900,
-    minHeight: 700,
-    icon: path.join(__dirname, '../public/favicon.ico'),
-    autoHideMenuBar: true,
-    webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: true,
-      preload: preload,
-    }
-  });
-
-  if (app.isPackaged) {
-    win.loadFile(path.join(distPath, 'index.html'))
-  } else {
-    win.loadURL(process.env.VITE_DEV_SERVER_URL!)
+  try {
+    database?.close()
   }
-
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https:')) shell.openExternal(url)
-    return { action: 'deny' }
-  })
+  catch {
+    // Database may already be closed.
+  }
+  database = null
+  appService = null
 }
 
-app.on('window-all-closed', () => {
-  ngrokListener?.close();
-})
-
-function setupIpcHandlers() {
-  ipcMain.handle('sendToken', async (event, token: string) => {
-    try {
-      await startNgrokAndApp(token);
-      console.log("開始啟動Ngrok")
-    } catch (e) {
-      console.error('啟動 Ngrok 錯誤:', e)
-    }
-  })
-}
-
-if (release().startsWith('6.1')) app.disableHardwareAcceleration()
-if (process.platform === 'win32') app.setAppUserModelId(app.getName())
 if (!app.requestSingleInstanceLock()) {
   app.quit()
-  process.exit(0)
 }
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
-
-app.on('second-instance', () => {
-  if (win) {
-    if (win.isMinimized()) win.restore()
-    win.focus()
+else {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('fan-interactify')
   }
-})
 
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow()
-})
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore()
+      }
+      mainWindow.focus()
+    }
+    else {
+      openMainWindow()
+    }
+  })
 
-app.whenReady().then(() => {
-  setupIpcHandlers();
-  showTokenInputWindow();
-})
+  app.on('web-contents-created', (_event, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault()
+    })
+  })
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      openMainWindow()
+    }
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+
+  app.on('before-quit', (event) => {
+    if (shutdownComplete) {
+      return
+    }
+    event.preventDefault()
+    void shutdown().finally(() => {
+      shutdownComplete = true
+      app.exit(0)
+    })
+  })
+
+  process.on('SIGTERM', () => {
+    void shutdown().finally(() => app.exit(0))
+  })
+  process.on('SIGINT', () => {
+    void shutdown().finally(() => app.exit(0))
+  })
+
+  app.whenReady()
+    .then(bootstrap)
+    .catch((error: unknown) => {
+      const message = error instanceof Error
+        ? error.stack ?? error.message
+        : String(error)
+      logger.error('應用程式啟動失敗', { message })
+      dialog.showErrorBox('Fan-Interactify 啟動失敗', `發生未預期的錯誤：\n${message.slice(0, 800)}`)
+      app.exit(1)
+    })
+}

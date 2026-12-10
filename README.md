@@ -1,58 +1,147 @@
-# Fan-Interactify (粉絲直播歌回互動工具)
- ## 專案介紹
- FanInteractify 是一款用於直播互動的應援工具，讓觀眾們可以透過掃描QRcode來與直播主互動。
- 此工具讓直播主能夠輕鬆地在直播中添加觀眾應援道具，並且無需額外的網路設置。
- 觀眾們掃描完QRcode後，將會在直播畫面上(非工具介紹頁面)顯示一個應援道具，並且這些道具會根據觀眾手機的搖晃即時更新狀態。
- 
- ## 使用流程
- - 打開本工具後，需輸入Ngrok的Token(獲取方法請見說明頁面or私訊DCor寄信向我詢問)
- - 成功啟用本工具後根據說明頁面中的描述，擷取所需畫面將QRcode顯示給觀眾
- - 觀眾們掃描QRcode後，手機就可以與主播的工具直接建立連線。
- - 根據觀眾們的手機搖晃程度，將會即時反饋狀態給本工具的應援道具。
+# Fan-Interactify
 
- ## 主要功能
- - QR碼生成：生成QRcode，供觀眾掃描。
- - 應援道具互動：應援道具會根據觀眾們手機的搖晃的程度來即時更新狀態。
- - 端對端連線：主播與觀眾們之間的互動透過端對端連線實現，無需任何他方伺服器。
- - 上傳圖片(目前無此功能，以後會更新)：主播可自定義應援道具的圖片。
-  
-  ## 技術棧
- - Electron：用於構建桌面應用。
- - Nuxt.js：用於構建前端應用。
- - TypeScript：提供靜態類型檢查，提升開發體驗。
- - Vuetify：提供現代化的 UI 組件。
- - Express：伺服器架設(API接收與網頁架設)
- - Ngrok：獲取免費公開網址
- 
- ## 關於Ngrok
- - 此工具可讓使用者實現內網穿透，目的是方便使用者在網路複雜等狀況下簡單且快速的取得公開網址
- - 本軟體的使用上限與Ngrok的時間有關係，如果您是Ngrok的高級用戶亦可以使用的高級功能，且軟體維持的時間比較長，網址也可以比較好看
+Fan-Interactify 是給直播主使用的觀眾互動應援工具。觀眾掃描 QR Code 後，手機的方向感測器會即時控制直播畫面中的螢光棒。
 
- ## 自行編譯與運行
- 1. 安裝依賴
- 在專案根目錄下，運行以下命令來安裝所需的依賴：
- ```
- npm install
- ```
- 1. 使用mklink /j 的方式將liveStickInteractionPage與專案目錄底下的interactionPage/.output/public綁定
- 2. 使用以下命令來初始化userData資料
- ```prisma migrate dev --name userData.db init```  
- 1. 運行開發環境
- 運行來啟動開發模式，並在瀏覽器中預覽專案：
- ``` npm run dev ```
- 1. 專案打包
- 完成開發後，運行以下命令來打包專案，生成可部署的生產版本：
- ``` npm run build ```
+## 專案介紹
 
- ## 聯繫方式
- 如有任何問題或建議，請聯繫我：
- - Email: contact@corn323.com
- - Discord: corn323
+直播主啟動桌面應用程式後，工具會在本機建立互動服務，並透過 Cloudflare Quick Tunnel 產生一個臨時公開網址。觀眾用手機掃描 QR Code 就能加入；OBS 則從本機頁面擷取所有觀眾的螢光棒畫面。
 
- ## 協助者
- - [R靈](https://github.com/necro-wbj)：打包等技術支援
- - [嗡嗡](http://github.com/tony2265)：fanInteraction頁面設計與製作支援
- - 夜緋羽：螢光棒美術與測試支援
- - CClemon：測試支援
- - [夜花櫻](https://github.com/tinyYana)：測試支援
- #### 感謝您使用　FanInteractify，讓我們一起為直播帶來更多互動與樂趣！
+整個流程不需要申請 Cloudflare 帳號，也不需要輸入 Token。若偏好使用 Ngrok，仍可在設定中改為 Ngrok 並填入自己的 Token。
+
+## 主要功能
+
+- 一鍵啟動觀眾連線服務。
+- 自動產生公開網址與 QR Code。
+- 觀眾手機方向感測器即時控制螢光棒。
+- OBS 瀏覽器來源直接擷取透明背景畫面。
+- 自動清除逾時離線的觀眾。
+- 淺色、深色與跟隨系統三種主題。
+- 舊版資料庫自動備份與匯入。
+
+## 系統需求
+
+- Windows 10 以上（主要支援平台）。
+- macOS 版本提供安裝檔，但尚未經過完整實機測試。
+- OBS Studio（使用瀏覽器來源）。
+- 觀眾需使用支援方向感測器的手機或平板。
+
+## 使用流程
+
+1. 開啟 Fan-Interactify。
+2. 按下「啟動服務」，等待公開連線建立。
+3. 將畫面上的 QR Code 提供給觀眾掃描。
+4. 觀眾在手機上允許「動作與方向」權限。
+5. OBS 會同步顯示觀眾揮舞的螢光棒。
+
+公開網址是臨時產生的。重新產生網址後，舊的 QR Code 會失效，需要重新提供給觀眾。
+
+## OBS 設定
+
+在 OBS 新增「瀏覽器」來源，填入：
+
+```text
+http://localhost:3001/interactionPage
+```
+
+建議尺寸為 1920 × 1080。頁面背景會保持透明，QR Code 顯示在左上角；若不想讓 QR Code 出現在直播中，可裁切來源或將它移到畫面外。
+
+## 開發
+
+安裝依賴：
+
+```bash
+npm install
+```
+
+下載對應平台的 Cloudflare Tunnel 執行檔（會驗證 SHA256）：
+
+```bash
+npm run fetch:cloudflared
+```
+
+啟動開發模式：
+
+```bash
+npm run dev
+```
+
+這個指令會先建置 Electron 主程序，再啟動 Nuxt 開發伺服器與 Electron。
+
+品質檢查：
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run test:e2e
+```
+
+E2E 會啟動本機 Electron，首次執行前請先完成 `npm run build:renderer` 與 `npm run build:electron`。
+
+驗證真實的 Cloudflare Quick Tunnel：
+
+```bash
+npm run verify:tunnel
+```
+
+打包安裝檔：
+
+```bash
+npm run build
+```
+
+打包流程會建置觀眾頁、OBS 頁、Electron 主程序，最後由 electron-builder 產生安裝檔。執行前請先確認 `electron/bin` 內已有 cloudflared。
+
+## CI 與發佈
+
+GitHub Actions 會在 push 到 `main` 或建立 Pull Request 時執行 lint、型別檢查、單元測試與建置。
+
+發佈採手動觸發，不會在 push 時自動建立 Release。到 GitHub Actions 執行 `Release` workflow，輸入與 `package.json` 一致的版本號（例如 `1.1.0`）。流程會驗證版本、執行測試、建置 Windows 與 macOS 安裝檔，建立 `v<version>` tag 與 GitHub Release，並附上 SHA256 校驗碼。
+
+```text
+Actions → Release → Run workflow → version: 1.1.0
+```
+
+macOS 安裝檔目前為未簽名版本，首次開啟可能需要在系統設定中允許。
+
+## 專案結構
+
+```text
+app.vue                    桌面應用程式版面
+pages/                     主頁與設定頁
+components/                共用介面元件
+plugins/appBridge.ts       renderer 與 Electron 的狀態橋接
+electron/                  Electron 主程序、preload 與本機服務
+server/public/             觀眾手機頁面
+interactionPage/           OBS 畫面來源
+scripts/                   建置、開發與隧道驗證腳本
+types/                     共用型別
+```
+
+## 連線與隱私
+
+- 公開服務只綁定 `127.0.0.1:3001`，再經由 Cloudflare Quick Tunnel 對外。
+- 本機控制與 OBS 服務只綁定 `127.0.0.1:3002`，不會對外開放。
+- 觀眾頁只送出方向角度與心跳，不收集個人資料。
+- 裝置狀態只保存在記憶體中，逾時會自動清除。
+- Ngrok Token 使用系統加密儲存；若系統不支援加密，Token 只保留在本次執行期間。
+
+Cloudflare Quick Tunnel 是免費的臨時通道，不保證長期穩定或固定網址。若需要更穩定的連線，建議改用 Ngrok 或自訂通道服務。
+
+## 疑難排解
+
+- 觀眾無法掃描：確認手機與電腦都有網路，並重新產生 QR Code。
+- 手機沒有反應：確認瀏覽器已允許「動作與方向」權限，且不是使用電腦開啟。
+- OBS 沒有畫面：重新整理瀏覽器來源，或確認 `http://localhost:3001/interactionPage` 可正常開啟。
+- 連接埠被占用：關閉占用 3001 或 3002 的程式後重新啟動。
+- 公開連線失敗：檢查防火牆或防毒軟體是否阻擋 cloudflared。
+
+## 致謝
+
+- [R靈](https://github.com/necro-wbj)：打包等技術支援
+- [嗡嗡](http://github.com/tony2265)：fanInteraction 頁面設計與製作支援
+- 夜緋羽：螢光棒美術與測試支援
+- CClemon：測試支援
+- [夜花櫻](https://github.com/tinyYana)：測試支援
+
+聯絡方式：contact@corn323.com

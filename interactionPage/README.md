@@ -1,75 +1,19 @@
-# Nuxt Minimal Starter
+# OBS 畫面
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+`interactionPage` 是給 OBS「瀏覽器」來源使用的靜態頁面，不是獨立的 Nuxt 專案。
 
-## Setup
+- `index.html`：透明背景舞台與 QR Code 容器。
+- `obs.css`：螢光棒排列、進出場動畫與 QR Code 樣式。
+- `obs.js`：連線到 `ws://127.0.0.1:3002/live`，即時繪製觀眾螢光棒。
 
-Make sure to install dependencies:
-
-```bash
-# npm
-npm install
-
-# pnpm
-pnpm install
-
-# yarn
-yarn install
-
-# bun
-bun install
-```
-
-## Development Server
-
-Start the development server on `http://localhost:3000`:
+修改後執行：
 
 ```bash
-# npm
-npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
+npm run build:interaction
 ```
 
-## Production
+輸出會複製到 `liveStickInteractionPage`，供開發與打包使用。OBS 網址維持為：
 
-Build the application for production:
-
-```bash
-# npm
-npm run build
-
-# pnpm
-pnpm build
-
-# yarn
-yarn build
-
-# bun
-bun run build
+```text
+http://localhost:3001/interactionPage
 ```
-
-Locally preview production build:
-
-```bash
-# npm
-npm run preview
-
-# pnpm
-pnpm preview
-
-# yarn
-yarn preview
-
-# bun
-bun run preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.

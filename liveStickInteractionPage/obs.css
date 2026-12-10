@@ -1,0 +1,142 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.device {
+  position: absolute;
+  width: clamp(64px, 6.4vw, 108px);
+  transform-origin: 50% 100%;
+  opacity: 1;
+  transition: opacity 0.4s ease, transform 0.4s ease;
+  will-change: transform;
+}
+
+.device.enter {
+  opacity: 0;
+  transform: translateY(22px) scale(0.88);
+}
+
+.device.leaving {
+  opacity: 0;
+  transform: translateY(18px) scale(0.82);
+}
+
+.device .stick {
+  display: block;
+  width: 100%;
+  height: auto;
+  transform: rotate(0deg);
+  transform-origin: 50% 88%;
+  transition: transform 0.18s cubic-bezier(0.22, 0.8, 0.24, 1);
+  filter: drop-shadow(0 0 14px rgba(125, 211, 252, 0.42));
+  will-change: transform;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.qr-panel {
+  position: fixed;
+  top: 26px;
+  left: 26px;
+  z-index: 10;
+  padding: 10px 10px 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  text-align: center;
+}
+
+.qr-panel img {
+  display: block;
+  width: 132px;
+  height: 132px;
+  border-radius: 4px;
+}
+
+.qr-label {
+  margin-top: 6px;
+  color: #1f2937;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.waiting,
+.connection {
+  position: fixed;
+  left: 28px;
+  bottom: 24px;
+  z-index: 10;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(10, 14, 20, 0.62);
+  color: rgba(255, 255, 255, 0.82);
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+
+.connection {
+  color: #fbbf24;
+}
+
+.offline {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 40px;
+  text-align: center;
+  background: #0e1116;
+  color: #f4f7fb;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+}
+
+.offline h1 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.offline p {
+  margin: 0;
+  color: #9aa6b8;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.offline strong {
+  color: #7dd3fc;
+  word-break: break-all;
+}

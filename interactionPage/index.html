@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fan-Interactify・應援畫面</title>
+  <link rel="stylesheet" href="./obs.css">
+</head>
+<body>
+  <div class="qr-panel" id="qr-panel" hidden>
+    <img id="qr" alt="觀眾連線 QR Code">
+    <div class="qr-label">用手機掃描加入</div>
+  </div>
+
+  <div class="stage" id="stage"></div>
+
+  <div class="waiting" id="waiting">等待公開連線…</div>
+  <div class="connection" id="connection" hidden>本機連線中斷，正在重試…</div>
+
+  <div class="offline" id="offline" hidden>
+    <h1>此畫面僅供 OBS 使用</h1>
+    <p>請在 OBS 瀏覽器來源開啟 <strong>http://localhost:3001/interactionPage</strong></p>
+  </div>
+
+  <script src="./obs.js"></script>
+</body>
+</html>

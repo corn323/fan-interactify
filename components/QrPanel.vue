@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+const props = defineProps<{
+  online: boolean
+  pending: boolean
+  stopped: boolean
+  error: string | null
+  url: string | null
+  image: string | null
+}>()
+
+const emit = defineEmits<{
+  restart: []
+  settings: []
+}>()
+
+const copied = ref(false)
+let copiedTimer = 0
+
+const showSpinner = computed(() => props.pending || (props.online && !props.image))
+
+async function copyUrl(): Promise<void> {
+  if (!props.url) {
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(props.url)
+  }
+  catch {
+    const input = document.createElement('textarea')
+    input.value = props.url
+    input.setAttribute('readonly', '')
+    input.style.position = 'fixed'
+    input.style.opacity = '0'
+    document.body.appendChild(input)
+    input.select()
+    try {
+      document.execCommand('copy')
+    }
+    catch {
+      // Ignore.
+    }
+    document.body.removeChild(input)
+  }
+  copied.value = true
+  window.clearTimeout(copiedTimer)
+  copiedTimer = window.setTimeout(() => {
+    copied.value = false
+  }, 1800)
+}
+</script>
+
+<template>
+  <div class="qr-layout">
+    <div class="qr-frame">
+      <img v-if="online && image" :src="image" alt="觀眾連線 QR Code">
+      <div v-else-if="showSpinner" class="qr-placeholder">
+        <span class="qr-spinner" />
+      </div>
+      <div v-else class="qr-placeholder">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+          <rect x="14.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+          <rect x="3.5" y="14.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+          <path d="M14.5 14.5h2.6v2.6h-2.6zM18.9 18.9h1.6v1.6h-1.6zM14.5 20.5h2.6M20.5 14.5v2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <span>服務啟動後，這裡會出現 QR Code</span>
+      </div>
+    </div>
+
+    <div class="qr-info">
+      <template v-if="error">
+        <h3>無法建立公開連線</h3>
+        <p>{{ error }}</p>
+        <div class="qr-actions">
+          <button class="btn sm primary" type="button" @click="emit('restart')">
+            重新嘗試
+          </button>
+          <button class="btn sm ghost" type="button" @click="emit('settings')">
+            開啟設定
+          </button>
+        </div>
+      </template>
+
+      <template v-else-if="stopped">
+        <h3>服務尚未啟動</h3>
+        <p>按下「啟動服務」後，觀眾就能透過 QR Code 加入互動。</p>
+      </template>
+
+      <template v-else-if="online">
+        <h3>觀眾掃描後即可加入</h3>
+        <p>手機開啟頁面後，請允許「動作與方向」權限。</p>
+        <div class="qr-url" :title="url ?? ''">
+          {{ url }}
+        </div>
+        <div class="qr-actions">
+          <button class="btn sm primary" type="button" :disabled="copied" @click="copyUrl">
+            {{ copied ? '已複製網址' : '複製網址' }}
+          </button>
+          <button class="btn sm ghost" type="button" @click="emit('restart')">
+            重新產生
+          </button>
+        </div>
+      </template>
+
+      <template v-else>
+        <h3>正在建立公開連線…</h3>
+        <p>首次啟動可能需要幾秒鐘，請稍候。</p>
+        <div class="qr-url">
+          請保持網路暢通
+        </div>
+      </template>
+    </div>
+  </div>
+</template>

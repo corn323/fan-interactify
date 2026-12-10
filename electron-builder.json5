@@ -1,51 +1,63 @@
 {
   "appId": "fan-interactify",
+  "productName": "Fan-Interactify",
   "asar": true,
-  "extraResources": [
-    "node_modules/.prisma/**/*",
-    "node_modules/@prisma/client/**/*",
-    "server/prisma/userData.db",
-    "server/prisma/schema.prisma",
-    "ngrokUrl.json"
+  "asarUnpack": [
+    "node_modules/@ngrok/**"
   ],
+  "npmRebuild": false,
   "directories": {
-    "output": "release/${version}"
+    "output": "release/${version}",
+    "buildResources": "assets"
   },
   "files": [
     ".output/**/*",
-    "dist-electron"
+    "dist-electron/**/*",
+    "package.json"
   ],
-  "extraFiles": [
+  "extraResources": [
+    {
+      "from": "server/public",
+      "to": "public",
+      "filter": ["**/*"]
+    },
     {
       "from": "liveStickInteractionPage",
-      "to": "liveStickInteractionPage",
-      "filter": [
-        "**/*"
-      ]
+      "to": "interactionPage",
+      "filter": ["**/*"]
     },
-    "fanInteraction.html"
+    {
+      "from": "electron/bin",
+      "to": "bin",
+      "filter": ["cloudflared*"]
+    }
   ],
-  "mac": {
-    "artifactName": "${productName}_${version}.${ext}",
-    "target": [
-      "dmg"
-    ]
-  },
   "win": {
+    "icon": "icon.ico",
     "target": [
       {
         "target": "nsis",
-        "arch": [
-          "x64"
-        ]
+        "arch": ["x64"]
       }
     ],
-    "artifactName": "${productName}_${version}.${ext}"
+    "artifactName": "Fan-Interactify_${version}_${arch}.${ext}"
   },
   "nsis": {
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "deleteAppDataOnUninstall": false
-  }
+    "deleteAppDataOnUninstall": false,
+    "createDesktopShortcut": true,
+    "shortcutName": "Fan-Interactify"
+  },
+  "mac": {
+    "icon": "icon.png",
+    "category": "public.app-category.entertainment",
+    "target": ["dmg"],
+    "artifactName": "Fan-Interactify_${version}_${arch}.${ext}"
+  },
+  "dmg": {
+    "title": "Fan-Interactify ${version}"
+  },
+  "publish": null
 }

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1116">
+  <title>Fan-Interactify・揮舞螢光棒</title>
+  <link rel="stylesheet" href="/audience.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1116'/%3E%3Crect x='14' y='6' width='4' height='22' rx='2' fill='%237dd3fc'/%3E%3C/svg%3E">
+</head>
+<body>
+  <main class="screen">
+    <div class="status" id="status" data-state="connecting">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-text">正在連線…</span>
+    </div>
+
+    <header class="intro">
+      <p class="eyebrow">Fan-Interactify</p>
+      <h1>揮舞螢光棒</h1>
+      <p class="lede">傾斜手機，讓直播畫面上的螢光棒跟著你擺動。</p>
+    </header>
+
+    <div class="stick-stage" aria-hidden="true">
+      <div class="stick-glow"></div>
+      <img id="stick" class="stick" src="/lightStick.png" alt="">
+    </div>
+
+    <section class="permission" id="permission" hidden>
+      <p>iPhone、iPad 需要你點一下按鈕，才能取得方向感測器權限。</p>
+      <button id="permission-button" class="primary" type="button">允許方向感測</button>
+    </section>
+
+    <p class="hint" id="hint">把手機拿穩，左右傾斜約 15 度就會開始擺動。</p>
+    <p class="note" id="note" hidden>此裝置沒有可用的方向感測器，頁面仍可開啟，但無法控制螢光棒。</p>
+  </main>
+  <script src="/audience.js"></script>
+</body>
+</html>

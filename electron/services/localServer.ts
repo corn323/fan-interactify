@@ -1,0 +1,237 @@
+import type { LiveSnapshot } from '../../types/live'
+import type { LiveState } from './liveState'
+import http from 'node:http'
+import path from 'node:path'
+import express from 'express'
+import QRCode from 'qrcode'
+import { WebSocket, WebSocketServer } from 'ws'
+import { applySecurityHeaders, loopbackOriginAllowed } from './httpUtils'
+
+export interface LocalServerOptions {
+  port: number
+  host?: string
+  audienceDir: string
+  interactionDir: string
+  liveState: LiveState
+  log: {
+    info: (message: string, extra?: unknown) => void
+    warn: (message: string, extra?: unknown) => void
+    error: (message: string, extra?: unknown) => void
+  }
+}
+
+export interface LocalServer {
+  readonly port: number
+  readonly localUrl: string
+  start: () => Promise<void>
+  stop: () => Promise<void>
+  setPublicUrl: (url: string | null) => void
+  getPublicUrl: () => string | null
+  isRunning: () => boolean
+}
+
+export function createLocalServer(options: LocalServerOptions): LocalServer {
+  const host = options.host ?? '127.0.0.1'
+  const app = express()
+  app.disable('x-powered-by')
+  app.set('strict routing', true)
+
+  const httpServer = http.createServer(app)
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 })
+  const clients = new Set<WebSocket>()
+
+  let publicUrl: string | null = null
+  let qrCache: { url: string, svg: string } | null = null
+  let pendingBroadcast: NodeJS.Timeout | null = null
+  let lastSnapshot: LiveSnapshot = options.liveState.snapshot()
+
+  const unsubscribe = options.liveState.subscribe((snapshot) => {
+    lastSnapshot = snapshot
+    if (pendingBroadcast) {
+      return
+    }
+    pendingBroadcast = setTimeout(() => {
+      pendingBroadcast = null
+      broadcast({ type: 'devices', snapshot: lastSnapshot })
+    }, 40)
+  })
+
+  function send(socket: WebSocket, payload: unknown): void {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(payload))
+    }
+  }
+
+  function broadcast(payload: unknown): void {
+    for (const client of clients) {
+      send(client, payload)
+    }
+  }
+
+  async function qrSvg(): Promise<string | null> {
+    if (!publicUrl) {
+      return null
+    }
+    if (qrCache?.url === publicUrl) {
+      return qrCache.svg
+    }
+    const svg = await QRCode.toString(publicUrl, {
+      type: 'svg',
+      width: 256,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0b1220', light: '#ffffff' },
+    })
+    qrCache = { url: publicUrl, svg }
+    return svg
+  }
+
+  app.use(applySecurityHeaders)
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'fan-interactify-local',
+      url: Boolean(publicUrl),
+    })
+  })
+
+  app.get('/api/state', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ publicUrl, snapshot: lastSnapshot })
+  })
+
+  app.get('/lightStick.png', (_req, res) => {
+    res.sendFile(path.join(options.audienceDir, 'lightStick.png'))
+  })
+
+  app.get('/qr.svg', async (_req, res) => {
+    try {
+      const svg = await qrSvg()
+      if (!svg) {
+        res.status(404).type('text/plain').send('No public URL')
+        return
+      }
+      res.setHeader('Cache-Control', 'no-store, max-age=0')
+      res.type('image/svg+xml').send(svg)
+    }
+    catch (error) {
+      options.log.error('QR Code 產生失敗', {
+        message: error instanceof Error
+          ? error.message
+          : String(error),
+      })
+      res.status(500).type('text/plain').send('QR error')
+    }
+  })
+
+  app.get('/interactionPage', (_req, res) => {
+    res.redirect(308, '/interactionPage/')
+  })
+  app.use('/interactionPage', express.static(options.interactionDir, {
+    index: 'index.html',
+    maxAge: '1h',
+  }))
+
+  app.use((_req, res) => {
+    res.status(404).type('text/plain').send('Not found')
+  })
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    let pathname = '/'
+    try {
+      pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+    }
+    catch {
+      socket.destroy()
+      return
+    }
+    if (pathname !== '/live' || !loopbackOriginAllowed(req.headers.origin)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req)
+    })
+  })
+
+  wss.on('connection', (socket: WebSocket) => {
+    clients.add(socket)
+    send(socket, {
+      type: 'init',
+      url: publicUrl,
+      snapshot: lastSnapshot,
+      qrVersion: Date.now(),
+    })
+    socket.on('close', () => clients.delete(socket))
+    socket.on('error', () => clients.delete(socket))
+  })
+
+  const pingTimer = setInterval(() => {
+    for (const client of clients) {
+      try {
+        client.ping()
+      }
+      catch {
+        client.terminate()
+      }
+    }
+  }, 25_000)
+  pingTimer.unref?.()
+
+  return {
+    port: options.port,
+    localUrl: `http://${host}:${options.port}`,
+    isRunning: () => httpServer.listening,
+    setPublicUrl(url) {
+      const changed = url !== publicUrl
+      publicUrl = url
+      qrCache = null
+      if (changed) {
+        broadcast({
+          type: 'url',
+          url,
+          qrVersion: Date.now(),
+        })
+      }
+    },
+    getPublicUrl: () => publicUrl,
+    start: () => new Promise<void>((resolve, reject) => {
+      const onListening = (): void => {
+        options.log.info(`本機控制伺服器已啟動於 ${host}:${options.port}`)
+        resolve()
+      }
+      const onError = (error: NodeJS.ErrnoException): void => {
+        reject(error)
+      }
+      httpServer.once('error', onError)
+      httpServer.once('listening', onListening)
+      httpServer.listen(options.port, host)
+    }),
+    stop: () => new Promise<void>((resolve) => {
+      unsubscribe()
+      clearInterval(pingTimer)
+      if (pendingBroadcast) {
+        clearTimeout(pendingBroadcast)
+        pendingBroadcast = null
+      }
+      for (const client of clients) {
+        try {
+          client.close(1001, 'server shutting down')
+        }
+        catch {
+          client.terminate()
+        }
+      }
+      clients.clear()
+      wss.close()
+      if (!httpServer.listening) {
+        resolve()
+        return
+      }
+      httpServer.close(() => resolve())
+      httpServer.closeAllConnections?.()
+    }),
+  }
+}

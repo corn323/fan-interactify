@@ -1,14 +1,52 @@
+import type { IpcRendererEvent } from 'electron'
+import type { BridgeApi, IpcChannel } from '../types/ipc'
 import { contextBridge, ipcRenderer } from 'electron'
-import type { IpcRequest } from '~/types/Ipc'
+import { IPC_CHANNELS } from '../types/ipc'
 
-contextBridge.exposeInMainWorld('api', {
-  trpc: (req: IpcRequest) => ipcRenderer.invoke('trpc', req),
-  sendToken: async (token: string) => {
-    try {
-      const result = await ipcRenderer.invoke('sendToken', token);
-      return result;
-    } catch (error) {
-      console.error('發送Token時發生錯誤:', error);
-    }
+function invoke<T>(channel: IpcChannel, ...args: unknown[]): Promise<T> {
+  return ipcRenderer.invoke(channel, ...args) as Promise<T>
+}
+
+function subscribe<T>(channel: IpcChannel, listener: (payload: T) => void): () => void {
+  const wrapped = (_event: IpcRendererEvent, payload: T): void => listener(payload)
+  ipcRenderer.on(channel, wrapped)
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped)
   }
-})
+}
+
+const bridge: BridgeApi = {
+  getState: () => invoke(IPC_CHANNELS.getState),
+  getSettings: () => invoke(IPC_CHANNELS.getSettings),
+  saveSettings: patch => invoke(IPC_CHANNELS.saveSettings, patch),
+  getVersion: () => invoke(IPC_CHANNELS.getVersion),
+  getQrCode: () => invoke(IPC_CHANNELS.getQrCode),
+  service: {
+    start: () => invoke(IPC_CHANNELS.serviceStart),
+    stop: () => invoke(IPC_CHANNELS.serviceStop),
+  },
+  tunnel: {
+    start: () => invoke(IPC_CHANNELS.tunnelStart),
+    restart: () => invoke(IPC_CHANNELS.tunnelRestart),
+  },
+  devices: {
+    clear: () => invoke(IPC_CHANNELS.devicesClear),
+  },
+  data: {
+    resetSettings: confirm => invoke(IPC_CHANNELS.dataResetSettings, confirm),
+    clearLegacy: confirm => invoke(IPC_CHANNELS.dataClearLegacy, confirm),
+  },
+  window: {
+    minimize: () => invoke(IPC_CHANNELS.windowMinimize),
+    toggleMaximize: () => invoke(IPC_CHANNELS.windowToggleMaximize),
+    close: () => invoke(IPC_CHANNELS.windowClose),
+    isMaximized: () => invoke(IPC_CHANNELS.windowIsMaximized),
+  },
+  openExternal: url => invoke(IPC_CHANNELS.openExternal, url),
+  onState: listener => subscribe(IPC_CHANNELS.stateEvent, listener),
+  onMaximizedChange: listener => subscribe(IPC_CHANNELS.maximizedEvent, listener),
+  onLiveSnapshot: listener => subscribe(IPC_CHANNELS.liveEvent, listener),
+  onThemeChange: listener => subscribe(IPC_CHANNELS.themeEvent, listener),
+}
+
+contextBridge.exposeInMainWorld('bridge', bridge)
