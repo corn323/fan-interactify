@@ -7,6 +7,7 @@ import { app, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { IPC_CHANNELS } from '../types/ipc'
 import { isTrustedSender, parseExternalUrl } from './security'
+import { hideWindowToTray } from './windowVisibility'
 
 export interface IpcContext {
   appService: AppService
@@ -21,10 +22,6 @@ export interface IpcContext {
 
 const settingsPatchSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']).optional(),
-  tunnelProvider: z.enum(['cloudflare', 'ngrok']).optional(),
-  autoStartService: z.boolean().optional(),
-  autoStartTunnel: z.boolean().optional(),
-  ngrokToken: z.string().max(256).optional(),
 }).strict()
 
 export function registerIpcHandlers(context: IpcContext): () => void {
@@ -70,7 +67,9 @@ export function registerIpcHandlers(context: IpcContext): () => void {
   }))
   handle(IPC_CHANNELS.getQrCode, () => context.appService.getQrCode())
   handle(IPC_CHANNELS.getJoinUrl, () => context.appService.getJoinUrl())
-  handle(IPC_CHANNELS.serviceStart, () => context.appService.startService(true))
+  handle(IPC_CHANNELS.getShortUrl, () => context.appService.getShortUrlState())
+  handle(IPC_CHANNELS.generateShortUrl, () => context.appService.generateShortUrl())
+  handle(IPC_CHANNELS.serviceStart, () => context.appService.startService())
   handle(IPC_CHANNELS.serviceStop, () => context.appService.stopService())
   handle(IPC_CHANNELS.tunnelStart, () => context.appService.startTunnel())
   handle(IPC_CHANNELS.tunnelRestart, () => context.appService.restartTunnel())
@@ -88,7 +87,7 @@ export function registerIpcHandlers(context: IpcContext): () => void {
     return context.db.clearLegacyDevices() > 0
   })
   handle(IPC_CHANNELS.windowMinimize, () => {
-    mainWindow().minimize()
+    hideWindowToTray(mainWindow())
   })
   handle(IPC_CHANNELS.windowToggleMaximize, () => {
     const win = mainWindow()

@@ -1,5 +1,6 @@
 import type { LiveSnapshot } from './live'
-import type { PublicSettings, SettingsPatch, ThemeMode, TunnelProvider } from './settings'
+import type { PublicSettings, SettingsPatch, ThemeMode } from './settings'
+import type { ShortUrlState } from './shortUrl'
 
 export type ServiceStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
 
@@ -15,7 +16,6 @@ export interface ServiceState {
 
 export interface TunnelState {
   status: TunnelStatus
-  provider: TunnelProvider
   publicUrl: string | null
   startedAt: number | null
   error: string | null
@@ -24,6 +24,7 @@ export interface TunnelState {
 export interface AppRuntimeState {
   service: ServiceState
   tunnel: TunnelState
+  shortUrl: ShortUrlState
   deviceCount: number
   updatedAt: number
 }
@@ -42,6 +43,8 @@ export interface BridgeApi {
   getVersion: () => Promise<AppVersionInfo>
   getQrCode: () => Promise<string | null>
   getJoinUrl: () => Promise<string | null>
+  getShortUrl: () => Promise<ShortUrlState>
+  generateShortUrl: () => Promise<ShortUrlState>
   service: {
     start: () => Promise<AppRuntimeState>
     stop: () => Promise<AppRuntimeState>
@@ -77,6 +80,8 @@ export const IPC_CHANNELS = {
   getVersion: 'app:get-version',
   getQrCode: 'app:get-qr-code',
   getJoinUrl: 'app:get-join-url',
+  getShortUrl: 'app:get-short-url',
+  generateShortUrl: 'app:generate-short-url',
   serviceStart: 'service:start',
   serviceStop: 'service:stop',
   tunnelStart: 'tunnel:start',

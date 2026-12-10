@@ -1,80 +1,62 @@
-import type { SecretCodec } from '../electron/services/settings'
 import { describe, expect, it } from 'vitest'
 import { openDatabase } from '../electron/services/database'
 import { SettingsStore } from '../electron/services/settings'
 
-function memoryCodec(): SecretCodec {
-  return {
-    isAvailable: async () => true,
-    encrypt: async plain => `encrypted:${plain}`,
-    decrypt: async cipher => cipher.replace('encrypted:', ''),
-  }
-}
-
 describe('settingsStore', () => {
-  it('starts with defaults and persists settings', async () => {
+  it('starts with defaults and persists the theme', async () => {
     const db = openDatabase({ file: ':memory:' })
-    const store = new SettingsStore(db, memoryCodec())
+    const store = new SettingsStore(db)
     await store.initialize()
 
-    expect(store.getPublic()).toMatchObject({
-      theme: 'system',
-      tunnelProvider: 'cloudflare',
-      autoStartService: true,
-      autoStartTunnel: true,
-      hasNgrokToken: false,
-    })
+    expect(store.getPublic()).toEqual({ theme: 'system' })
 
-    await store.save({ theme: 'dark', autoStartTunnel: false })
-    expect(store.getPublic()).toMatchObject({
-      theme: 'dark',
-      autoStartTunnel: false,
-    })
+    await store.save({ theme: 'dark' })
+    expect(store.getPublic()).toEqual({ theme: 'dark' })
 
-    const reloaded = new SettingsStore(db, memoryCodec())
+    const reloaded = new SettingsStore(db)
     await reloaded.initialize()
     expect(reloaded.get().theme).toBe('dark')
     db.close()
   })
 
-  it('encrypts and restores the ngrok token', async () => {
+  it('drops obsolete version 1 settings without losing the theme', async () => {
     const db = openDatabase({ file: ':memory:' })
-    const store = new SettingsStore(db, memoryCodec())
+    db.setSetting('app.settings', JSON.stringify({
+      theme: 'dark',
+      tunnelProvider: 'ngrok',
+      autoStartService: true,
+      autoStartTunnel: true,
+    }))
+    db.setSetting('secrets.ngrokToken', 'encrypted-token')
+    db.setSetting('app.lastPublicUrl', 'https://old.trycloudflare.com')
+
+    const store = new SettingsStore(db)
     await store.initialize()
 
-    await store.save({ ngrokToken: '  token-value  ' })
-    expect(db.getSetting('secrets.ngrokToken')).toBe('encrypted:token-value')
-    expect(store.getPublic()).toMatchObject({
-      hasNgrokToken: true,
-      ngrokTokenPersisted: true,
-    })
-
-    const reloaded = new SettingsStore(db, memoryCodec())
-    await reloaded.initialize()
-    expect(reloaded.get().ngrokToken).toBe('token-value')
-
-    await reloaded.save({ ngrokToken: '' })
+    expect(store.getPublic()).toEqual({ theme: 'dark' })
     expect(db.getSetting('secrets.ngrokToken')).toBeNull()
-    expect(reloaded.getPublic().hasNgrokToken).toBe(false)
+    expect(db.getSetting('app.lastPublicUrl')).toBeNull()
+    expect(JSON.parse(db.getSetting('app.settings')!)).toEqual({ theme: 'dark' })
     db.close()
   })
 
-  it('keeps the token in memory when encryption is unavailable', async () => {
+  it('rejects unknown settings patches', async () => {
     const db = openDatabase({ file: ':memory:' })
-    const codec: SecretCodec = {
-      isAvailable: async () => false,
-      encrypt: async plain => plain,
-      decrypt: async cipher => cipher,
-    }
-    const store = new SettingsStore(db, codec)
+    const store = new SettingsStore(db)
     await store.initialize()
-    await store.save({ ngrokToken: 'session-only' })
 
-    expect(store.getPublic()).toMatchObject({
-      hasNgrokToken: true,
-      ngrokTokenPersisted: false,
-    })
-    expect(db.getSetting('secrets.ngrokToken')).toBeNull()
+    await expect(store.save({ autoStartService: true } as never)).rejects.toThrow('設定格式不正確')
+    db.close()
+  })
+
+  it('resets only settings data', async () => {
+    const db = openDatabase({ file: ':memory:' })
+    const store = new SettingsStore(db)
+    await store.initialize()
+    await store.save({ theme: 'light' })
+
+    expect(store.reset()).toEqual({ theme: 'system' })
+    expect(store.get().theme).toBe('system')
     db.close()
   })
 })

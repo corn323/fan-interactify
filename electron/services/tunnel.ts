@@ -1,21 +1,19 @@
 import type { Buffer } from 'node:buffer'
 import type { ChildProcess } from 'node:child_process'
 import type { TunnelStatus } from '../../types/ipc'
-import type { TunnelProvider } from '../../types/settings'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import process from 'node:process'
 
 export interface TunnelStateUpdate {
   status: TunnelStatus
-  provider: TunnelProvider
   publicUrl: string | null
   error: string | null
 }
 
 export interface TunnelController {
   readonly url: string | null
-  start: (provider: TunnelProvider, port: number, ngrokToken?: string | null) => Promise<void>
+  start: (port: number) => Promise<void>
   restart: () => Promise<void>
   stop: (resetState?: boolean) => Promise<void>
 }
@@ -31,11 +29,6 @@ export interface TunnelManagerOptions {
   onUrl?: (url: string | null) => void
   startTimeoutMs?: number
   maxBackoffMs?: number
-}
-
-interface NgrokListenerLike {
-  url: () => string | null
-  close: () => Promise<void> | void
 }
 
 export function buildCloudflaredArgs(port: number): string[] {
@@ -60,11 +53,8 @@ export function parseCloudflaredUrl(text: string): string | null {
 
 export class TunnelManager implements TunnelController {
   private child: ChildProcess | null = null
-  private ngrokListener: NgrokListenerLike | null = null
   private desired = false
-  private provider: TunnelProvider = 'cloudflare'
   private port = 0
-  private ngrokToken: string | null = null
   private restartTimer: NodeJS.Timeout | null = null
   private startupTimer: NodeJS.Timeout | null = null
   private attempts = 0
@@ -77,35 +67,23 @@ export class TunnelManager implements TunnelController {
     return this.currentUrl
   }
 
-  get activeProvider(): TunnelProvider {
-    return this.provider
-  }
-
   get isDesired(): boolean {
     return this.desired
   }
 
-  async start(provider: TunnelProvider, port: number, ngrokToken?: string | null): Promise<void> {
+  async start(port: number): Promise<void> {
     await this.stop(false)
     this.desired = true
     this.stopping = false
-    this.provider = provider
     this.port = port
-    this.ngrokToken = ngrokToken ?? null
     this.attempts = 0
-    if (provider === 'ngrok') {
-      await this.startNgrok()
-      return
-    }
     this.startCloudflared()
   }
 
   async restart(): Promise<void> {
-    const provider = this.provider
     const port = this.port
-    const token = this.ngrokToken
     await this.stop(false)
-    await this.start(provider, port, token)
+    await this.start(port)
   }
 
   async stop(resetState = true): Promise<void> {
@@ -118,15 +96,6 @@ export class TunnelManager implements TunnelController {
     if (this.child) {
       await killProcessTree(this.child)
       this.child = null
-    }
-    if (this.ngrokListener) {
-      try {
-        await this.ngrokListener.close()
-      }
-      catch {
-        // The listener may already be closed.
-      }
-      this.ngrokListener = null
     }
     this.stopping = false
     if (resetState) {
@@ -141,7 +110,6 @@ export class TunnelManager implements TunnelController {
     }
     this.options.onState({
       status,
-      provider: this.provider,
       publicUrl: url,
       error,
     })
@@ -249,43 +217,6 @@ export class TunnelManager implements TunnelController {
       this.restartTimer.unref?.()
     })
   }
-
-  private async startNgrok(): Promise<void> {
-    if (!this.desired) {
-      return
-    }
-    if (!this.ngrokToken) {
-      this.emit('error', null, '尚未設定 Ngrok Token。請到設定頁填入 Token，或改用免設定的 Cloudflare 快速通道。')
-      return
-    }
-    this.emit('starting', null, null)
-    try {
-      const ngrok = await import('@ngrok/ngrok')
-      const listener = await ngrok.forward({
-        addr: this.port,
-        authtoken: this.ngrokToken,
-        proto: 'http',
-      }) as unknown as NgrokListenerLike
-      if (!this.desired) {
-        await listener.close()
-        return
-      }
-      const url = listener.url()
-      if (!url) {
-        throw new Error('Ngrok 未回傳公開網址')
-      }
-      this.ngrokListener = listener
-      this.options.logger.info('Ngrok 公開網址已建立', { url })
-      this.emit('online', url, null)
-    }
-    catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : String(error)
-      this.options.logger.error('Ngrok 啟動失敗', { message })
-      this.emit('error', null, `Ngrok 啟動失敗：${friendlyNgrokError(message)}`)
-    }
-  }
 }
 
 export interface MockTunnelOptions {
@@ -298,7 +229,6 @@ export interface MockTunnelOptions {
 }
 
 export class MockTunnelManager implements TunnelController {
-  private provider: TunnelProvider = 'cloudflare'
   private currentUrl: string | null = null
   private timer: NodeJS.Timeout | null = null
   private sequence = 0
@@ -309,13 +239,11 @@ export class MockTunnelManager implements TunnelController {
     return this.currentUrl
   }
 
-  async start(provider: TunnelProvider): Promise<void> {
+  async start(): Promise<void> {
     await this.stop(false)
-    this.provider = provider
     this.options.logger.info('使用測試用 Mock Tunnel')
     this.options.onState({
       status: 'starting',
-      provider,
       publicUrl: null,
       error: null,
     })
@@ -325,7 +253,6 @@ export class MockTunnelManager implements TunnelController {
       this.currentUrl = `https://mock-${this.sequence}.trycloudflare.test`
       this.options.onState({
         status: 'online',
-        provider: this.provider,
         publicUrl: this.currentUrl,
         error: null,
       })
@@ -334,7 +261,7 @@ export class MockTunnelManager implements TunnelController {
   }
 
   async restart(): Promise<void> {
-    await this.start(this.provider)
+    await this.start()
   }
 
   async stop(resetState = true): Promise<void> {
@@ -346,23 +273,11 @@ export class MockTunnelManager implements TunnelController {
     if (resetState) {
       this.options.onState({
         status: 'disabled',
-        provider: this.provider,
         publicUrl: null,
         error: null,
       })
     }
   }
-}
-
-function friendlyNgrokError(message: string): string {
-  const lower = message.toLowerCase()
-  if (lower.includes('authentication') || lower.includes('token') || lower.includes('401')) {
-    return 'Token 無效，請確認後重新輸入。'
-  }
-  if (lower.includes('enotfound') || lower.includes('network') || lower.includes('econn')) {
-    return '無法連線到 Ngrok，請檢查網路。'
-  }
-  return message.slice(0, 200)
 }
 
 export async function killProcessTree(child: ChildProcess): Promise<void> {

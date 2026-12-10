@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, nativeTheme, shell } from 'electron'
 import { parseExternalUrl } from './security'
 
 export interface MainWindowOptions {
@@ -23,7 +23,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     closable: true,
     fullscreenable: false,
     autoHideMenuBar: true,
-    backgroundColor: '#0e1116',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1a17' : '#f2f0ea',
     icon: options.icon,
     title: 'Fan-Interactify',
     webPreferences: {

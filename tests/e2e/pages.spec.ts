@@ -80,6 +80,8 @@ test('serves audience and OBS pages and rejects unauthorized sockets', async () 
   let socket: WebSocket | null = null
   try {
     const window = await app.firstWindow()
+    await expect(window.locator('.page-title')).toHaveText('讓觀眾加入你的互動')
+    await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
 
     const session = await devSession()

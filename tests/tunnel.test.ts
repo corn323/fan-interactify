@@ -46,7 +46,7 @@ describe('tunnel lifecycle', () => {
       onState: update => states.push({ status: update.status, error: update.error }),
     })
 
-    await tunnel.start('cloudflare', 3001)
+    await tunnel.start(3001)
     expect(states[0]).toEqual({ status: 'starting', error: null })
     expect(states.at(-1)?.status).toBe('error')
     expect(states.at(-1)?.error).toBeTruthy()
@@ -60,7 +60,7 @@ describe('tunnel lifecycle', () => {
       onState: update => states.push({ status: update.status, publicUrl: update.publicUrl }),
     })
 
-    await tunnel.start('cloudflare')
+    await tunnel.start()
     await new Promise(resolve => setTimeout(resolve, 60))
     expect(states.at(-1)?.status).toBe('online')
     expect(states.at(-1)?.publicUrl).toMatch(/^https:\/\/mock-\d+\.trycloudflare\.test$/)

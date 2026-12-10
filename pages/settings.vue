@@ -1,404 +1,303 @@
 <script setup lang="ts">
-import type { ThemeMode, TunnelProvider } from '~/types/settings'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useAppBridge } from '~/plugins/appBridge'
 
 const {
-  settings,
-  version,
   state,
+  qrCode,
   busy,
   actionError,
-  saveSettings,
-  clearDevices,
-  resetSettings,
-  clearLegacy,
-  openExternal,
+  serviceRunning,
+  servicePending,
+  tunnelOnline,
+  tunnelPending,
+  publicUrl,
+  shortUrl,
+  getJoinUrl,
+  startService,
+  stopService,
+  startTunnel,
+  restartTunnel,
+  generateShortUrl,
 } = useAppBridge()
 
-const saving = ref(false)
-const tokenInput = ref('')
-const tokenMessage = ref<string | null>(null)
-const confirmReset = ref(false)
-const confirmLegacy = ref(false)
-const legacyMessage = ref<string | null>(null)
+const hasTunnelError = computed(() => state.value.tunnel.status === 'error')
+const serviceError = computed(() => state.value.service.error)
+const tunnelError = computed(() => state.value.tunnel.error)
+const displayError = computed(() => actionError.value ?? serviceError.value ?? tunnelError.value)
 
-const provider = computed(() => settings.value.tunnelProvider)
-const hasToken = computed(() => settings.value.hasNgrokToken)
-const tokenPlaceholder = computed(() => hasToken.value ? '已設定 Token，輸入可取代' : '貼上 Ngrok Authtoken')
-const tokenNote = computed(() => {
-  if (!hasToken.value) {
-    return 'Token 只會存放在你的電腦上。'
+const overall = computed<{ label: string, tone: 'neutral' | 'ok' | 'warn' | 'danger' | 'busy' }>(() => {
+  if (serviceError.value || hasTunnelError.value) {
+    return { label: '需要注意', tone: 'danger' }
   }
-  if (settings.value.ngrokTokenPersisted) {
-    return 'Token 已使用系統加密儲存。'
+  if (serviceRunning.value && tunnelOnline.value) {
+    return { label: '直播準備就緒', tone: 'ok' }
   }
-  return '系統不支援加密儲存，Token 只在本次執行期間有效。'
+  if (serviceRunning.value) {
+    return { label: '建立公開連線中', tone: 'busy' }
+  }
+  if (state.value.service.status === 'starting') {
+    return { label: '服務啟動中', tone: 'busy' }
+  }
+  return { label: '服務未啟動', tone: 'neutral' }
 })
 
-const themeOptions: Array<{ value: ThemeMode, label: string }> = [
-  { value: 'light', label: '淺色' },
-  { value: 'dark', label: '深色' },
-  { value: 'system', label: '跟隨系統' },
-]
-
-async function apply(patch: Parameters<typeof saveSettings>[0]): Promise<void> {
-  saving.value = true
-  try {
-    await saveSettings(patch)
+const serviceLabel = computed(() => {
+  switch (state.value.service.status) {
+    case 'starting': return '啟動中'
+    case 'running': return '運行中'
+    case 'stopping': return '停止中'
+    case 'error': return '發生錯誤'
+    default: return '未啟動'
   }
-  finally {
-    saving.value = false
-  }
-}
+})
 
-function setTheme(theme: ThemeMode): void {
-  if (theme !== settings.value.theme) {
-    void apply({ theme })
+const serviceDetail = computed(() => {
+  if (!serviceRunning.value) {
+    return '服務預設為停止。準備好直播互動時，再按下啟動服務。'
   }
-}
-
-function setProvider(next: TunnelProvider): void {
-  if (next !== provider.value) {
-    void apply({ tunnelProvider: next })
+  if (tunnelOnline.value) {
+    return '觀眾可以掃描 QR Code 加入，OBS 也能開始擷取互動畫面。'
   }
-}
+  if (tunnelPending.value) {
+    return '正在向 Cloudflare 取得公開網址，請稍候。'
+  }
+  if (hasTunnelError.value) {
+    return '公開連線建立失敗，你可以重新嘗試或先檢查網路。'
+  }
+  return '本機服務已啟動，尚未建立公開連線。'
+})
 
-async function saveToken(): Promise<void> {
-  const token = tokenInput.value.trim()
-  if (!token) {
+const tunnelLabel = computed(() => {
+  switch (state.value.tunnel.status) {
+    case 'starting': return '建立中'
+    case 'online': return '已連線'
+    case 'reconnecting': return '重新連線中'
+    case 'error': return '發生錯誤'
+    default: return '尚未建立'
+  }
+})
+
+const shortUrlLabel = computed(() => {
+  if (shortUrl.value.status === 'ready') {
+    return '已建立'
+  }
+  if (shortUrl.value.status === 'generating') {
+    return '產生中'
+  }
+  if (shortUrl.value.status === 'error') {
+    return '建立失敗'
+  }
+  return '尚未建立'
+})
+
+async function onPrimaryAction(): Promise<void> {
+  if (!serviceRunning.value) {
+    await startService()
     return
   }
-  await apply({ ngrokToken: token })
-  tokenInput.value = ''
-  tokenMessage.value = 'Token 已儲存'
-  window.setTimeout(() => {
-    tokenMessage.value = null
-  }, 2200)
-}
-
-async function clearToken(): Promise<void> {
-  await apply({ ngrokToken: '' })
-  tokenInput.value = ''
-  tokenMessage.value = 'Token 已清除'
-  window.setTimeout(() => {
-    tokenMessage.value = null
-  }, 2200)
-}
-
-async function doReset(): Promise<void> {
-  confirmReset.value = false
-  await resetSettings()
-  tokenInput.value = ''
-}
-
-async function doClearLegacy(): Promise<void> {
-  confirmLegacy.value = false
-  const cleared = await clearLegacy()
-  legacyMessage.value = cleared ? '舊版裝置資料已清除' : '沒有需要清除的舊版資料'
-  window.setTimeout(() => {
-    legacyMessage.value = null
-  }, 2600)
-}
-
-function openNgrok(): void {
-  void openExternal('https://dashboard.ngrok.com/get-started/your-authtoken')
-}
-
-function openGithub(): void {
-  void openExternal('https://github.com/corn323/fan-interactify')
+  if (!tunnelOnline.value) {
+    await startTunnel()
+  }
 }
 </script>
 
 <template>
-  <div class="page settings-layout">
+  <div class="page">
     <header class="page-head">
       <div>
         <p class="eyebrow">
-          設定
+          連線設定
         </p>
         <h1 class="page-title">
-          偏好設定
+          讓觀眾加入你的互動
         </h1>
         <p class="page-subtitle">
-          調整連線方式、啟動行為與外觀。
+          服務不會在開啟程式時自動啟動。準備好之後，按下啟動服務，再將 QR Code 或網址分享給觀眾。
         </p>
       </div>
+      <StatusPill :tone="overall.tone" :label="overall.label" />
     </header>
 
-    <div v-if="actionError" class="alert" role="alert">
+    <div v-if="displayError" class="alert" role="alert">
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" />
         <path d="M12 7.5v5.2M12 16.4v.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
       </svg>
-      <span>{{ actionError }}</span>
+      <span>{{ displayError }}</span>
     </div>
 
-    <section class="settings-group">
-      <h2>公開連線</h2>
-      <p>觀眾透過這個連線加入互動。變更後會自動重新建立連線。</p>
-
-      <div class="radio-list" role="radiogroup" aria-label="公開連線方式">
-        <label class="radio-option" :class="{ active: provider === 'cloudflare' }">
-          <input
-            type="radio"
-            name="tunnel-provider"
-            value="cloudflare"
-            :checked="provider === 'cloudflare'"
-            :disabled="saving"
-            @change="setProvider('cloudflare')"
-          >
-          <span>
-            <span class="radio-option-title">
-              Cloudflare Quick Tunnel
-              <span class="badge">推薦</span>
-            </span>
-            <span class="radio-option-desc">免申請、免 Token。網址是臨時的，重新產生後會改變。</span>
-          </span>
-        </label>
-
-        <label class="radio-option" :class="{ active: provider === 'ngrok' }">
-          <input
-            type="radio"
-            name="tunnel-provider"
-            value="ngrok"
-            :checked="provider === 'ngrok'"
-            :disabled="saving"
-            @change="setProvider('ngrok')"
-          >
-          <span>
-            <span class="radio-option-title">Ngrok</span>
-            <span class="radio-option-desc">需要免費帳號 Token。免費方案可能顯示警告頁。</span>
-          </span>
-        </label>
-      </div>
-
-      <template v-if="provider === 'ngrok'">
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              Ngrok Authtoken
-            </p>
-            <p class="setting-row-desc">
-              {{ tokenNote }}
-            </p>
-          </div>
-          <button v-if="hasToken" class="btn sm ghost" type="button" :disabled="saving" @click="clearToken">
-            清除
-          </button>
-        </div>
-
-        <div class="input-row">
-          <input
-            v-model="tokenInput"
-            class="text-input"
-            type="password"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="tokenPlaceholder"
-            aria-label="Ngrok Authtoken"
-          >
-          <button class="btn" type="button" :disabled="saving || !tokenInput.trim()" @click="saveToken">
-            儲存
-          </button>
-        </div>
-        <div class="inline-actions">
-          <button class="btn sm ghost" type="button" @click="openNgrok">
-            取得 Ngrok Token
-          </button>
-          <span v-if="tokenMessage" class="inline-note">{{ tokenMessage }}</span>
-        </div>
-      </template>
-    </section>
-
-    <section class="settings-group">
-      <h2>啟動行為</h2>
-      <p>控制應用程式開啟後要自動執行哪些步驟。</p>
-
-      <div class="setting-list">
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              開啟時自動啟動服務
-            </p>
-            <p class="setting-row-desc">
-              自動啟動觀眾連線與 OBS 畫面服務。
-            </p>
-          </div>
-          <button
-            class="switch"
-            type="button"
-            role="switch"
-            :aria-checked="settings.autoStartService"
-            aria-label="開啟時自動啟動服務"
-            :disabled="saving"
-            @click="apply({ autoStartService: !settings.autoStartService })"
-          />
-        </div>
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              開啟時自動建立公開連線
-            </p>
-            <p class="setting-row-desc">
-              自動向 Cloudflare 或 Ngrok 取得觀眾網址。
-            </p>
-          </div>
-          <button
-            class="switch"
-            type="button"
-            role="switch"
-            :aria-checked="settings.autoStartTunnel"
-            aria-label="開啟時自動建立公開連線"
-            :disabled="saving || !settings.autoStartService"
-            @click="apply({ autoStartTunnel: !settings.autoStartTunnel })"
-          />
-        </div>
-      </div>
-    </section>
-
-    <section class="settings-group">
-      <h2>外觀</h2>
-      <p>選擇應用程式的主題。</p>
-
-      <div class="setting-row">
-        <div class="setting-row-text">
-          <p class="setting-row-title">
-            主題模式
+    <section class="connection-hero" aria-live="polite">
+      <div class="connection-info">
+        <span class="connection-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M5 12.8a7 7 0 0 1 14 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <circle cx="12" cy="13" r="2.2" stroke="currentColor" stroke-width="1.8" />
+            <path d="M12 15.2V19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </span>
+        <div>
+          <p class="connection-value">
+            {{ serviceRunning ? (tunnelOnline ? '互動服務已就緒' : '互動服務運行中') : '互動服務未啟動' }}
           </p>
-          <p class="setting-row-desc">
-            跟隨系統會依作業系統設定自動切換。
+          <p class="connection-meta">
+            {{ serviceDetail }}
           </p>
         </div>
-        <div class="segmented" role="radiogroup" aria-label="主題模式">
+      </div>
+      <div class="connection-actions">
+        <button
+          v-if="!serviceRunning"
+          class="btn primary lg"
+          type="button"
+          :disabled="busy || servicePending"
+          @click="startService"
+        >
+          {{ state.service.status === 'starting' ? '啟動中…' : '啟動服務' }}
+        </button>
+        <template v-else>
           <button
-            v-for="option in themeOptions"
-            :key="option.value"
+            v-if="!tunnelOnline && !tunnelPending"
+            class="btn primary"
             type="button"
-            role="radio"
-            :aria-checked="settings.theme === option.value"
-            :class="{ active: settings.theme === option.value }"
-            :disabled="saving"
-            @click="setTheme(option.value)"
+            :disabled="busy"
+            @click="onPrimaryAction"
           >
-            {{ option.label }}
+            建立公開連線
           </button>
-        </div>
+          <button
+            v-if="tunnelOnline || tunnelPending || hasTunnelError"
+            class="btn"
+            type="button"
+            :disabled="busy"
+            @click="restartTunnel"
+          >
+            重新建立連線
+          </button>
+          <button class="btn ghost" type="button" :disabled="busy" @click="stopService">
+            停止服務
+          </button>
+        </template>
       </div>
     </section>
 
-    <section class="settings-group">
-      <h2>資料</h2>
-      <p>管理目前的觀眾與本機儲存的資料。</p>
-
-      <div class="setting-list">
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              清除目前觀眾
-            </p>
-            <p class="setting-row-desc">
-              立即移除線上觀眾，他們可以重新掃描加入。
-            </p>
-          </div>
-          <button class="btn sm" type="button" :disabled="busy || state.deviceCount === 0" @click="clearDevices">
-            清除
-          </button>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              重設所有設定
-            </p>
-            <p class="setting-row-desc">
-              恢復預設主題與連線設定，並清除已儲存的 Ngrok Token。
-            </p>
-          </div>
-          <button class="btn sm danger" type="button" :disabled="saving" @click="confirmReset = true">
-            重設
-          </button>
-        </div>
-        <div v-if="confirmReset" class="confirm-box">
-          <p>確定要重設所有設定嗎？此動作無法復原。</p>
-          <div class="inline-actions">
-            <button class="btn sm danger" type="button" :disabled="saving" @click="doReset">
-              確定重設
-            </button>
-            <button class="btn sm ghost" type="button" @click="confirmReset = false">
-              取消
-            </button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-row-text">
-            <p class="setting-row-title">
-              舊版裝置資料
-            </p>
-            <p class="setting-row-desc">
-              從舊版本匯入的裝置紀錄，原始資料庫已備份。
-            </p>
-          </div>
-          <button class="btn sm" type="button" :disabled="saving" @click="confirmLegacy = true">
-            清除
-          </button>
-        </div>
-        <div v-if="confirmLegacy" class="confirm-box">
-          <p>確定要清除已匯入的舊版裝置資料嗎？備份檔案不會被刪除。</p>
-          <div class="inline-actions">
-            <button class="btn sm danger" type="button" :disabled="saving" @click="doClearLegacy">
-              確定清除
-            </button>
-            <button class="btn sm ghost" type="button" @click="confirmLegacy = false">
-              取消
-            </button>
-          </div>
-        </div>
-        <p v-if="legacyMessage" class="inline-note">
-          {{ legacyMessage }}
+    <div class="stat-grid" style="margin-bottom: 20px;">
+      <div class="stat">
+        <p class="stat-label">
+          本機服務
+        </p>
+        <p class="stat-value small">
+          {{ serviceLabel }}
+        </p>
+        <p class="stat-meta">
+          觀眾透過公開網址加入互動
         </p>
       </div>
-    </section>
-
-    <section class="settings-group">
-      <h2>關於</h2>
-      <p>Fan-Interactify 是給直播主使用的觀眾互動應援工具。</p>
-      <div class="meta-list">
-        <div class="meta-row">
-          <span>版本</span>
-          <strong>{{ version ? `v${version.app}` : '—' }}</strong>
-        </div>
-        <div v-if="version" class="meta-row">
-          <span>Electron / Chrome</span>
-          <strong>{{ version.electron }} / {{ version.chrome }}</strong>
-        </div>
-        <div v-if="version" class="meta-row">
-          <span>Node.js</span>
-          <strong>{{ version.node }}</strong>
-        </div>
-        <div class="meta-row">
-          <span>專案連結</span>
-          <button class="link-button" type="button" @click="openGithub">
-            GitHub
-          </button>
-        </div>
+      <div class="stat">
+        <p class="stat-label">
+          Cloudflare 公開連線
+        </p>
+        <p class="stat-value small">
+          {{ tunnelLabel }}
+        </p>
+        <p class="stat-meta">
+          {{ publicUrl ? 'Quick Tunnel 已建立' : '啟動服務後自動建立' }}
+        </p>
       </div>
-    </section>
+      <div class="stat">
+        <p class="stat-label">
+          短網址
+        </p>
+        <p class="stat-value small">
+          {{ shortUrlLabel }}
+        </p>
+        <p class="stat-meta">
+          由 shorten.corn323.com 提供
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid-main">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">
+              觀眾連線
+            </h2>
+            <p class="panel-hint">
+              Cloudflare Quick Tunnel
+            </p>
+          </div>
+          <span class="device-count">{{ state.deviceCount }} 位觀眾在線</span>
+        </div>
+
+        <QrPanel
+          :online="tunnelOnline"
+          :pending="tunnelPending"
+          :stopped="!serviceRunning"
+          :error="hasTunnelError ? tunnelError : null"
+          :url="publicUrl"
+          :image="qrCode"
+          :short-url="shortUrl"
+          :short-busy="busy"
+          :resolve-url="getJoinUrl"
+          @restart="restartTunnel"
+          @settings="startTunnel"
+          @generate-short="generateShortUrl"
+        />
+      </section>
+
+      <div class="stack">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">
+                開始直播
+              </h2>
+              <p class="panel-hint">
+                三個步驟就能開始互動
+              </p>
+            </div>
+          </div>
+          <ol class="obs-list">
+            <li class="obs-step">
+              <div class="obs-step-body">
+                <p>按下「啟動服務」，等待公開連線建立。</p>
+              </div>
+            </li>
+            <li class="obs-step">
+              <div class="obs-step-body">
+                <p>複製網址或請觀眾掃描 QR Code 加入。</p>
+              </div>
+            </li>
+            <li class="obs-step">
+              <div class="obs-step-body">
+                <p>在 OBS 加入瀏覽器來源，顯示互動畫面。</p>
+              </div>
+            </li>
+          </ol>
+          <div class="inline-actions">
+            <NuxtLink class="btn sm" to="/obs">
+              前往 OBS 設定
+            </NuxtLink>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">
+                分享小提醒
+              </h2>
+            </div>
+          </div>
+          <ul class="bullet-list">
+            <li>公開網址是臨時的，重新建立連線後會改變，請重新分享。</li>
+            <li>短網址只在目前服務期間有效，停止服務後會失效。</li>
+            <li>短網址服務暫時無法使用時，原始連結仍可正常加入互動。</li>
+          </ul>
+        </section>
+      </div>
+    </div>
   </div>
 </template>
-
-<style scoped>
-.link-button {
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 650;
-}
-
-.link-button:hover {
-  text-decoration: underline;
-}
-</style>

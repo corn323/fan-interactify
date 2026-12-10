@@ -1,12 +1,12 @@
+import type { MenuItemConstructorOptions, NativeImage } from 'electron'
 import type { AppService } from './services/appService'
 import type { AppDatabase } from './services/database'
-import type { SecretCodec } from './services/settings'
-import { Buffer } from 'node:buffer'
+import type { TrayController } from './tray'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, nativeTheme, net, protocol, safeStorage, session } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, net, protocol, session, Tray } from 'electron'
 import { IPC_CHANNELS } from '../types/ipc'
 import { registerIpcHandlers } from './ipc'
 import { initLogger, logger } from './logger'
@@ -24,7 +24,9 @@ import {
 import { createAppService } from './services/appService'
 import { openDatabase } from './services/database'
 import { SettingsStore } from './services/settings'
+import { createTrayController } from './tray'
 import { createMainWindow } from './window'
+import { hideWindowToTray, showWindowFromTray } from './windowVisibility'
 
 const PUBLIC_PORT = 3001
 const LOCAL_PORT = 3002
@@ -50,9 +52,11 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null
 let appService: AppService | null = null
 let database: AppDatabase | null = null
+let trayController: TrayController | null = null
 let disposeIpc: (() => void) | null = null
 let shuttingDown = false
 let shutdownComplete = false
+let quitting = false
 let devServerUrl: string | null = null
 
 function broadcast(channel: string, payload: unknown): void {
@@ -70,6 +74,25 @@ function iconPath(): string | undefined {
     path.join(process.resourcesPath, 'icon.ico'),
   ]
   return candidates.find(candidate => fs.existsSync(candidate))
+}
+
+function trayIcon(): NativeImage | null {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, 'icon.png'),
+      ]
+    : [
+        path.join(app.getAppPath(), 'assets', 'icon.png'),
+      ]
+  const file = candidates.find(candidate => fs.existsSync(candidate))
+  if (!file) {
+    return null
+  }
+  const image = nativeImage.createFromPath(file)
+  if (image.isEmpty()) {
+    return null
+  }
+  return image.resize({ width: 16, height: 16 })
 }
 
 function registerAppProtocol(): void {
@@ -126,17 +149,6 @@ function applyRendererCsp(): void {
   })
 }
 
-function createSecretCodec(): SecretCodec {
-  return {
-    isAvailable: async () => safeStorage.isAsyncEncryptionAvailable(),
-    encrypt: async plain => (await safeStorage.encryptStringAsync(plain)).toString('base64'),
-    decrypt: async (cipher) => {
-      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(cipher, 'base64'))
-      return decrypted.result
-    },
-  }
-}
-
 function openMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
     return mainWindow
@@ -150,6 +162,13 @@ function openMainWindow(): BrowserWindow {
   mainWindow = win
   win.on('maximize', () => broadcast(IPC_CHANNELS.maximizedEvent, true))
   win.on('unmaximize', () => broadcast(IPC_CHANNELS.maximizedEvent, false))
+  win.on('close', (event) => {
+    if (quitting || !trayController) {
+      return
+    }
+    event.preventDefault()
+    hideWindowToTray(win)
+  })
   win.on('closed', () => {
     mainWindow = null
   })
@@ -159,6 +178,56 @@ function openMainWindow(): BrowserWindow {
     }
   })
   return win
+}
+
+function showMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    showWindowFromTray(mainWindow)
+    return
+  }
+  openMainWindow()
+}
+
+function quitApplication(): void {
+  quitting = true
+  app.quit()
+}
+
+function createSystemTray(): void {
+  const icon = trayIcon()
+  if (!icon) {
+    logger.warn('找不到系統匣圖示，關閉視窗時將直接結束程式')
+    return
+  }
+  trayController = createTrayController({
+    icon,
+    createTray: (trayIcon) => {
+      const tray = new Tray(trayIcon)
+      return {
+        setToolTip: (toolTip) => {
+          tray.setToolTip(toolTip)
+        },
+        setContextMenu: (menu) => {
+          tray.setContextMenu(menu)
+        },
+        on: (event, listener) => {
+          if (event === 'click') {
+            tray.on('click', listener)
+          }
+          else {
+            tray.on('double-click', listener)
+          }
+        },
+        destroy: () => {
+          tray.destroy()
+        },
+      }
+    },
+    buildMenu: template => Menu.buildFromTemplate(template as MenuItemConstructorOptions[]),
+    onShow: showMainWindow,
+    onQuit: quitApplication,
+    logger,
+  })
 }
 
 async function bootstrap(): Promise<void> {
@@ -183,7 +252,7 @@ async function bootstrap(): Promise<void> {
     logger.warn('舊版裝置資料匯入失敗', failure)
   }
 
-  const settings = new SettingsStore(database, createSecretCodec())
+  const settings = new SettingsStore(database)
   await settings.initialize()
   nativeTheme.themeSource = settings.get().theme
 
@@ -210,7 +279,8 @@ async function bootstrap(): Promise<void> {
     broadcast(IPC_CHANNELS.themeEvent, theme)
   })
 
-  const win = openMainWindow()
+  createSystemTray()
+  openMainWindow()
   disposeIpc = registerIpcHandlers({
     appService,
     db: database,
@@ -224,16 +294,6 @@ async function bootstrap(): Promise<void> {
   })
   session.defaultSession.setPermissionCheckHandler((_contents, permission) => {
     return permission === 'clipboard-sanitized-write'
-  })
-
-  win.once('ready-to-show', () => {
-    void appService?.initialize().catch((error: unknown) => {
-      logger.error('服務初始化失敗', {
-        message: error instanceof Error
-          ? error.message
-          : String(error),
-      })
-    })
   })
 }
 
@@ -255,6 +315,8 @@ async function shutdown(): Promise<void> {
         : String(error),
     })
   }
+  trayController?.destroy()
+  trayController = null
   try {
     database?.close()
   }
@@ -274,15 +336,7 @@ else {
   }
 
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
-      }
-      mainWindow.focus()
-    }
-    else {
-      openMainWindow()
-    }
+    showMainWindow()
   })
 
   app.on('web-contents-created', (_event, contents) => {
@@ -293,18 +347,17 @@ else {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      openMainWindow()
-    }
+    showMainWindow()
   })
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (quitting) {
       app.quit()
     }
   })
 
   app.on('before-quit', (event) => {
+    quitting = true
     if (shutdownComplete) {
       return
     }

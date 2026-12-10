@@ -1,0 +1,264 @@
+import type { LocalServer } from '../electron/services/localServer'
+import type { PublicServer } from '../electron/services/publicServer'
+import type { CreatedShortUrl } from '../electron/services/shortUrl'
+import type { TunnelController } from '../electron/services/tunnel'
+import type { AppRuntimeState } from '../types/ipc'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AppService } from '../electron/services/appService'
+import { openDatabase } from '../electron/services/database'
+import { LiveState } from '../electron/services/liveState'
+import { SessionToken } from '../electron/services/sessionToken'
+import { SettingsStore } from '../electron/services/settings'
+import { ShortUrlManager } from '../electron/services/shortUrl'
+
+const silentLogger = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+}
+
+class FakeTunnel implements TunnelController {
+  startCount = 0
+  stopCount = 0
+  url: string | null = null
+
+  async start(port: number): Promise<void> {
+    this.startCount += 1
+    this.lastPort = port
+  }
+
+  async restart(): Promise<void> {
+    this.startCount += 1
+  }
+
+  async stop(): Promise<void> {
+    this.stopCount += 1
+    this.url = null
+  }
+
+  lastPort = 0
+}
+
+interface Harness {
+  service: AppService
+  tunnel: FakeTunnel
+  localServer: LocalServer
+  publicServer: PublicServer
+  session: SessionToken
+  close: () => Promise<void>
+}
+
+const SHORT_URL = 'https://shorten.corn323.com/Abc12345'
+
+async function createHarness(options: {
+  shortUrlCreate?: (target: string) => Promise<CreatedShortUrl>
+} = {}): Promise<Harness> {
+  const db = openDatabase({ file: ':memory:' })
+  const settings = new SettingsStore(db)
+  await settings.initialize()
+
+  const session = new SessionToken()
+  const tunnel = new FakeTunnel()
+  let publicUrl: string | null = null
+  let localRunning = false
+  let publicRunning = false
+
+  const localServer: LocalServer = {
+    port: 3002,
+    localUrl: 'http://127.0.0.1:3002',
+    start: async () => {
+      localRunning = true
+    },
+    stop: async () => {
+      localRunning = false
+    },
+    setPublicUrl: (url) => {
+      publicUrl = url
+    },
+    getPublicUrl: () => publicUrl,
+    getJoinUrl: () => {
+      const token = session.current()
+      if (!publicUrl || !token) {
+        return null
+      }
+      const url = new URL(publicUrl)
+      url.searchParams.set('t', token)
+      return url.toString()
+    },
+    isRunning: () => localRunning,
+  }
+
+  const publicServer: PublicServer = {
+    port: 3001,
+    localUrl: 'http://127.0.0.1:3001',
+    start: async () => {
+      publicRunning = true
+    },
+    stop: async () => {
+      publicRunning = false
+    },
+    isRunning: () => publicRunning,
+  }
+
+  const shortUrl = new ShortUrlManager({
+    create: options.shortUrlCreate ?? (async () => ({ id: 'Abc12345', shortUrl: SHORT_URL })),
+    logger: silentLogger,
+  })
+
+  const service = new AppService({
+    settings,
+    liveState: new LiveState(),
+    publicServer,
+    localServer,
+    sessionToken: session,
+    tunnel,
+    shortUrl,
+    db,
+    logger: silentLogger,
+    publicPort: 3001,
+    localPort: 3002,
+  })
+
+  return {
+    service,
+    tunnel,
+    localServer,
+    publicServer,
+    session,
+    close: async () => {
+      await service.shutdown()
+      db.close()
+    },
+  }
+}
+
+const activeHarnesses: Harness[] = []
+
+afterEach(async () => {
+  for (const harness of activeHarnesses.splice(0)) {
+    await harness.close()
+  }
+})
+
+async function harness(options: Parameters<typeof createHarness>[0] = {}): Promise<Harness> {
+  const created = await createHarness(options)
+  activeHarnesses.push(created)
+  return created
+}
+
+function online(service: AppService, url: string): void {
+  service.handleTunnelUpdate({
+    status: 'online',
+    publicUrl: url,
+    error: null,
+  })
+}
+
+describe('appService lifecycle', () => {
+  it('does not start the service or tunnel automatically', async () => {
+    const { service, tunnel, localServer, publicServer } = await harness()
+
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const state: AppRuntimeState = service.getState()
+
+    expect(state.service.status).toBe('stopped')
+    expect(state.tunnel.status).toBe('disabled')
+    expect(state.shortUrl.status).toBe('idle')
+    expect(tunnel.startCount).toBe(0)
+    expect(localServer.isRunning()).toBe(false)
+    expect(publicServer.isRunning()).toBe(false)
+  })
+
+  it('starts and stops only when asked', async () => {
+    const { service, tunnel, localServer, publicServer, session } = await harness()
+
+    const started = await service.startService()
+    expect(started.service.status).toBe('running')
+    expect(tunnel.startCount).toBe(1)
+    expect(tunnel.lastPort).toBe(3001)
+    expect(localServer.isRunning()).toBe(true)
+    expect(publicServer.isRunning()).toBe(true)
+    expect(session.current()).toBeTruthy()
+
+    online(service, 'https://demo.trycloudflare.com')
+    expect(service.getJoinUrl()).toBe(`https://demo.trycloudflare.com/?t=${session.current()}`)
+
+    const stopped = await service.stopService()
+    expect(stopped.service.status).toBe('stopped')
+    expect(tunnel.stopCount).toBe(1)
+    expect(localServer.isRunning()).toBe(false)
+    expect(publicServer.isRunning()).toBe(false)
+    expect(session.current()).toBeNull()
+    expect(service.getState().shortUrl.status).toBe('idle')
+  })
+
+  it('builds a short URL from the complete join URL and uses it for the QR code', async () => {
+    const { service, session } = await harness()
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+    const joinUrl = `https://demo.trycloudflare.com/?t=${session.current()}`
+
+    const shortUrl = await service.generateShortUrl()
+    expect(shortUrl).toMatchObject({
+      status: 'ready',
+      target: joinUrl,
+      url: SHORT_URL,
+    })
+
+    const qr = await service.getQrCode()
+    expect(qr).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('expires the short URL when the tunnel URL changes', async () => {
+    const { service } = await harness()
+    await service.startService()
+    online(service, 'https://first.trycloudflare.com')
+    await service.generateShortUrl()
+    expect(service.getState().shortUrl.status).toBe('ready')
+
+    online(service, 'https://second.trycloudflare.com')
+    expect(service.getState().shortUrl.status).toBe('idle')
+  })
+
+  it('expires the short URL when the session token changes', async () => {
+    const { service, session } = await harness()
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+    await service.generateShortUrl()
+    const firstToken = session.current()
+
+    await service.stopService()
+    await service.startService()
+
+    expect(session.current()).not.toBe(firstToken)
+    expect(service.getState().shortUrl.status).toBe('idle')
+  })
+
+  it('keeps the service usable when the short URL API fails', async () => {
+    const { service, session } = await harness({
+      shortUrlCreate: async () => {
+        throw new Error('shortener unavailable')
+      },
+    })
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+
+    const shortUrl = await service.generateShortUrl()
+    expect(shortUrl.status).toBe('error')
+    expect(service.getJoinUrl()).toBe(`https://demo.trycloudflare.com/?t=${session.current()}`)
+    expect(service.getState().service.status).toBe('running')
+    expect(service.getState().tunnel.status).toBe('online')
+  })
+
+  it('does not call the short URL API twice for the same URL', async () => {
+    const create = vi.fn(async () => ({ id: 'Abc12345', shortUrl: SHORT_URL }))
+    const { service } = await harness({ shortUrlCreate: create })
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+
+    await service.generateShortUrl()
+    await service.generateShortUrl()
+
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+})

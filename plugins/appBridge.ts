@@ -1,6 +1,8 @@
 import type { AppRuntimeState, AppVersionInfo, BridgeApi } from '~/types/ipc'
 import type { PublicSettings, SettingsPatch, ThemeMode } from '~/types/settings'
+import type { ShortUrlState } from '~/types/shortUrl'
 import { computed, ref, watch } from 'vue'
+import { IDLE_SHORT_URL } from '~/types/shortUrl'
 
 const THEME_STORAGE_KEY = 'fan-interactify-theme'
 
@@ -14,23 +16,17 @@ const defaultState: AppRuntimeState = {
   },
   tunnel: {
     status: 'disabled',
-    provider: 'cloudflare',
     publicUrl: null,
     startedAt: null,
     error: null,
   },
+  shortUrl: { ...IDLE_SHORT_URL },
   deviceCount: 0,
   updatedAt: Date.now(),
 }
 
 const defaultSettings: PublicSettings = {
   theme: 'system',
-  tunnelProvider: 'cloudflare',
-  autoStartService: true,
-  autoStartTunnel: true,
-  hasNgrokToken: false,
-  ngrokTokenPersisted: false,
-  lastPublicUrl: null,
 }
 
 const state = ref<AppRuntimeState>(defaultState)
@@ -79,7 +75,7 @@ function applyTheme(theme: ThemeMode): void {
 
 async function refreshQr(): Promise<void> {
   const bridge = getBridge()
-  if (!bridge || !state.value.tunnel.publicUrl) {
+  if (!bridge || (!state.value.tunnel.publicUrl && state.value.shortUrl.status !== 'ready')) {
     qrCode.value = null
     return
   }
@@ -99,8 +95,9 @@ async function refreshQr(): Promise<void> {
 
 function applyState(next: AppRuntimeState): void {
   const previousUrl = state.value.tunnel.publicUrl
+  const previousShortUrl = state.value.shortUrl.url
   state.value = next
-  if (next.tunnel.publicUrl !== previousUrl) {
+  if (next.tunnel.publicUrl !== previousUrl || next.shortUrl.url !== previousShortUrl) {
     if (next.tunnel.publicUrl) {
       void refreshQr()
     }
@@ -193,6 +190,35 @@ async function getJoinUrl(): Promise<string | null> {
   catch {
     return null
   }
+}
+
+async function getShortUrl(): Promise<ShortUrlState> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return { ...IDLE_SHORT_URL }
+  }
+  try {
+    const next = await bridge.getShortUrl()
+    state.value = { ...state.value, shortUrl: next }
+    return next
+  }
+  catch {
+    return state.value.shortUrl
+  }
+}
+
+async function generateShortUrl(): Promise<void> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return
+  }
+  await runAction(async () => {
+    const next = await bridge.generateShortUrl()
+    state.value = { ...state.value, shortUrl: next }
+    if (next.status === 'ready') {
+      await refreshQr()
+    }
+  })
 }
 
 async function startService(): Promise<void> {
@@ -298,9 +324,11 @@ function errorMessage(error: unknown, fallback: string): string {
 export function useAppBridge() {
   const themeIsDark = computed(() => resolveDark(settings.value.theme))
   const serviceRunning = computed(() => state.value.service.status === 'running')
+  const servicePending = computed(() => state.value.service.status === 'starting' || state.value.service.status === 'stopping')
   const tunnelOnline = computed(() => state.value.tunnel.status === 'online' && Boolean(state.value.tunnel.publicUrl))
   const tunnelPending = computed(() => state.value.tunnel.status === 'starting' || state.value.tunnel.status === 'reconnecting')
   const publicUrl = computed(() => state.value.tunnel.publicUrl)
+  const shortUrl = computed(() => state.value.shortUrl)
 
   return {
     state,
@@ -314,11 +342,15 @@ export function useAppBridge() {
     bridgeReady,
     themeIsDark,
     serviceRunning,
+    servicePending,
     tunnelOnline,
     tunnelPending,
     publicUrl,
+    shortUrl,
     refreshQr,
     getJoinUrl,
+    getShortUrl,
+    generateShortUrl,
     startService,
     stopService,
     startTunnel,

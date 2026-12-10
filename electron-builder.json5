@@ -2,9 +2,6 @@
   "appId": "fan-interactify",
   "productName": "Fan-Interactify",
   "asar": true,
-  "asarUnpack": [
-    "node_modules/@ngrok/**"
-  ],
   "npmRebuild": false,
   "directories": {
     "output": "release/${version}",
@@ -30,6 +27,10 @@
       "from": "electron/bin",
       "to": "bin",
       "filter": ["cloudflared*"]
+    },
+    {
+      "from": "assets/icon.png",
+      "to": "icon.png"
     }
   ],
   "win": {

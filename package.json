@@ -1,6 +1,6 @@
 {
   "name": "fan-interactify",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "description": "直播互動應援工具：觀眾掃描 QR Code 後，用手機方向感測器即時揮舞螢光棒。",
   "author": {
@@ -30,7 +30,6 @@
     "verify:all": "npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "@ngrok/ngrok": "^1.8.1",
     "express": "^5.3.0",
     "qrcode": "^1.5.4",
     "ws": "^8.23.2",

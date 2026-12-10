@@ -51,7 +51,7 @@ function close(): void {
       </button>
 
       <div class="window-controls">
-        <button class="window-button" type="button" title="最小化" aria-label="最小化" @click="minimize">
+        <button class="window-button" type="button" title="隱藏至系統匣" aria-label="隱藏至系統匣" @click="minimize">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
         </button>
         <button
@@ -67,7 +67,7 @@ function close(): void {
           </svg>
           <svg v-else viewBox="0 0 12 12" aria-hidden="true"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx=".7" stroke="currentColor" stroke-width="1.2" /></svg>
         </button>
-        <button class="window-button close" type="button" title="關閉" aria-label="關閉" @click="close">
+        <button class="window-button close" type="button" title="關閉視窗（背景執行）" aria-label="關閉視窗（背景執行）" @click="close">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
         </button>
       </div>
@@ -84,7 +84,7 @@ function close(): void {
   align-items: center;
   height: var(--titlebar-height);
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--titlebar);
   -webkit-app-region: drag;
   user-select: none;
 }
@@ -167,8 +167,8 @@ function close(): void {
 }
 
 .window-button.close:hover {
-  background: #d13438;
-  color: #ffffff;
+  background: var(--danger);
+  color: var(--accent-ink);
 }
 
 .window-button svg {

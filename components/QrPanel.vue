@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import type { ShortUrlState } from '~/types/shortUrl'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{
   online: boolean
@@ -8,26 +9,38 @@ const props = defineProps<{
   error: string | null
   url: string | null
   image: string | null
+  shortUrl: ShortUrlState
+  shortBusy: boolean
   resolveUrl?: () => Promise<string | null>
 }>()
 
 const emit = defineEmits<{
   restart: []
   settings: []
+  generateShort: []
 }>()
 
-const copied = ref(false)
+const copied = ref<string | null>(null)
+const originalUrl = ref<string | null>(null)
 let copiedTimer = 0
 
 const showSpinner = computed(() => props.pending || (props.online && !props.image))
+const shortReady = computed(() => props.shortUrl.status === 'ready' && Boolean(props.shortUrl.url))
+const shortGenerating = computed(() => props.shortBusy || props.shortUrl.status === 'generating')
 
-async function copyUrl(): Promise<void> {
-  const value = props.resolveUrl
-    ? await props.resolveUrl()
-    : props.url
-  if (!value) {
-    return
-  }
+watch(
+  () => [props.online, props.url] as const,
+  async ([online]) => {
+    if (!online || !props.resolveUrl) {
+      originalUrl.value = null
+      return
+    }
+    originalUrl.value = await props.resolveUrl()
+  },
+  { immediate: true },
+)
+
+async function writeClipboard(value: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(value)
   }
@@ -47,10 +60,17 @@ async function copyUrl(): Promise<void> {
     }
     document.body.removeChild(input)
   }
-  copied.value = true
+}
+
+async function copy(key: string, value: string | null | undefined): Promise<void> {
+  if (!value) {
+    return
+  }
+  await writeClipboard(value)
+  copied.value = key
   window.clearTimeout(copiedTimer)
   copiedTimer = window.setTimeout(() => {
-    copied.value = false
+    copied.value = null
   }, 1800)
 }
 </script>
@@ -82,7 +102,7 @@ async function copyUrl(): Promise<void> {
             重新嘗試
           </button>
           <button class="btn sm ghost" type="button" @click="emit('settings')">
-            開啟設定
+            查看建議
           </button>
         </div>
       </template>
@@ -95,15 +115,74 @@ async function copyUrl(): Promise<void> {
       <template v-else-if="online">
         <h3>觀眾掃描後即可加入</h3>
         <p>手機開啟頁面後，請允許「動作與方向」權限。</p>
-        <div class="qr-url" :title="url ?? ''">
-          {{ url }}
+
+        <div v-if="shortReady" class="share-field">
+          <span class="share-label">短網址（QR Code 使用中）</span>
+          <div class="share-url short" :title="shortUrl.url ?? ''">
+            {{ shortUrl.url }}
+          </div>
         </div>
-        <div class="qr-actions">
-          <button class="btn sm primary" type="button" :disabled="copied" @click="copyUrl">
-            {{ copied ? '已複製網址' : '複製網址' }}
+
+        <div class="share-field">
+          <span class="share-label">{{ shortReady ? '原始連結（含驗證碼）' : '分享連結（含驗證碼）' }}</span>
+          <div class="share-url" :title="originalUrl ?? ''">
+            {{ originalUrl ?? url }}
+          </div>
+        </div>
+
+        <p v-if="shortUrl.status === 'error'" class="share-error">
+          {{ shortUrl.error }} 你仍然可以複製上面的原始連結分享。
+        </p>
+
+        <div class="share-actions">
+          <button
+            v-if="shortReady"
+            class="btn sm primary"
+            type="button"
+            :disabled="copied === 'short'"
+            @click="copy('short', shortUrl.url)"
+          >
+            {{ copied === 'short' ? '已複製短網址' : '複製短網址' }}
           </button>
+          <button
+            v-else
+            class="btn sm primary"
+            type="button"
+            :disabled="copied === 'original'"
+            @click="copy('original', originalUrl ?? url)"
+          >
+            {{ copied === 'original' ? '已複製網址' : '複製網址' }}
+          </button>
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="shortGenerating"
+            @click="emit('generateShort')"
+          >
+            {{ shortGenerating
+              ? '產生中…'
+              : shortReady
+                ? '重新產生短網址'
+                : shortUrl.status === 'error'
+                  ? '重試短網址'
+                  : '產生短網址' }}
+          </button>
+          <button
+            v-if="shortReady"
+            class="btn sm ghost"
+            type="button"
+            :disabled="copied === 'original'"
+            @click="copy('original', originalUrl ?? url)"
+          >
+            {{ copied === 'original' ? '已複製原始網址' : '複製原始網址' }}
+          </button>
+        </div>
+        <p v-if="shortReady" class="share-note">
+          短網址僅在本次服務期間有效，重新建立公開連線後需要重新產生。
+        </p>
+        <div class="qr-actions">
           <button class="btn sm ghost" type="button" @click="emit('restart')">
-            重新產生
+            重新產生公開連線
           </button>
         </div>
       </template>
@@ -111,7 +190,7 @@ async function copyUrl(): Promise<void> {
       <template v-else>
         <h3>正在建立公開連線…</h3>
         <p>首次啟動可能需要幾秒鐘，請稍候。</p>
-        <div class="qr-url">
+        <div class="share-url">
           請保持網路暢通
         </div>
       </template>

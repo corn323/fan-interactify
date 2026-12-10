@@ -1,10 +1,12 @@
 import type { AppRuntimeState, ServiceState, TunnelState } from '../../types/ipc'
-import type { PublicSettings, SettingsPatch, TunnelProvider } from '../../types/settings'
+import type { PublicSettings, SettingsPatch } from '../../types/settings'
+import type { ShortUrlState } from '../../types/shortUrl'
 import type { AppDatabase } from './database'
 import type { LocalServer } from './localServer'
 import type { PublicServer } from './publicServer'
 import type { SessionToken } from './sessionToken'
 import type { SettingsStore } from './settings'
+import type { CreatedShortUrl } from './shortUrl'
 import type { TunnelController } from './tunnel'
 import EventEmitter from 'node:events'
 import QRCode from 'qrcode'
@@ -12,6 +14,7 @@ import { LiveState } from './liveState'
 import { createLocalServer } from './localServer'
 import { createPublicServer } from './publicServer'
 import { SessionToken as SessionTokenStore } from './sessionToken'
+import { ShortUrlManager } from './shortUrl'
 import { MockTunnelManager, TunnelManager } from './tunnel'
 
 export interface AppServiceOptions {
@@ -21,6 +24,7 @@ export interface AppServiceOptions {
   localServer: LocalServer
   sessionToken: SessionToken
   tunnel: TunnelController
+  shortUrl: ShortUrlManager
   db: AppDatabase
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -52,7 +56,6 @@ export class AppService extends EventEmitter {
     }
     this.tunnelState = {
       status: 'disabled',
-      provider: options.settings.get().tunnelProvider,
       publicUrl: null,
       startedAt: null,
       error: null,
@@ -73,9 +76,14 @@ export class AppService extends EventEmitter {
     return {
       service: { ...this.service },
       tunnel: { ...this.tunnelState },
+      shortUrl: this.options.shortUrl.getState(),
       deviceCount: this.deviceCount,
       updatedAt: Date.now(),
     }
+  }
+
+  getShortUrlState(): ShortUrlState {
+    return this.options.shortUrl.getState()
   }
 
   getPublicSettings(): PublicSettings {
@@ -85,25 +93,13 @@ export class AppService extends EventEmitter {
   async saveSettings(patch: SettingsPatch): Promise<PublicSettings> {
     const before = this.options.settings.get()
     const updated = await this.options.settings.save(patch)
-    const providerChanged = before.tunnelProvider !== updated.tunnelProvider
-    const tokenChanged = patch.ngrokToken !== undefined
     if (updated.theme !== before.theme) {
       this.emit('theme', updated.theme)
-    }
-    if ((providerChanged || tokenChanged) && (this.tunnelState.status !== 'disabled')) {
-      void this.restartTunnel()
     }
     return updated
   }
 
-  async initialize(): Promise<void> {
-    const settings = this.options.settings.get()
-    if (settings.autoStartService) {
-      await this.startService(settings.autoStartTunnel)
-    }
-  }
-
-  async startService(withTunnel = true): Promise<AppRuntimeState> {
+  async startService(): Promise<AppRuntimeState> {
     if (this.service.status === 'running' || this.service.status === 'starting') {
       return this.getState()
     }
@@ -111,6 +107,7 @@ export class AppService extends EventEmitter {
     this.service.error = null
     this.service.startedAt = null
     this.options.sessionToken.rotate()
+    this.options.shortUrl.reset()
     this.emitState()
 
     try {
@@ -144,9 +141,7 @@ export class AppService extends EventEmitter {
     this.service.startedAt = Date.now()
     this.emitState()
 
-    if (withTunnel) {
-      await this.startTunnel()
-    }
+    await this.startTunnel()
     return this.getState()
   }
 
@@ -159,16 +154,17 @@ export class AppService extends EventEmitter {
     await this.options.tunnel.stop()
     this.tunnelState = {
       status: 'disabled',
-      provider: this.options.settings.get().tunnelProvider,
       publicUrl: null,
       startedAt: null,
       error: null,
     }
+    this.options.shortUrl.reset()
     this.options.localServer.setPublicUrl(null)
     this.options.liveState.clear()
     await this.options.localServer.stop()
     await this.options.publicServer.stop()
     this.options.sessionToken.invalidate()
+    this.qrCache = null
     this.service.status = 'stopped'
     this.service.startedAt = null
     this.service.error = null
@@ -178,19 +174,18 @@ export class AppService extends EventEmitter {
 
   async startTunnel(): Promise<AppRuntimeState> {
     if (this.service.status !== 'running') {
-      return this.startService(true)
+      return this.startService()
     }
-    const settings = this.options.settings.get()
-    const provider: TunnelProvider = settings.tunnelProvider
     this.tunnelState = {
       status: 'starting',
-      provider,
       publicUrl: null,
       startedAt: null,
       error: null,
     }
+    this.options.shortUrl.reset()
+    this.options.localServer.setPublicUrl(null)
     this.emitState()
-    await this.options.tunnel.start(provider, this.options.publicPort, settings.ngrokToken)
+    await this.options.tunnel.start(this.options.publicPort)
     return this.getState()
   }
 
@@ -198,18 +193,24 @@ export class AppService extends EventEmitter {
     if (this.service.status !== 'running') {
       return this.startService()
     }
-    const settings = this.options.settings.get()
     this.tunnelState = {
       status: 'starting',
-      provider: settings.tunnelProvider,
       publicUrl: null,
       startedAt: null,
       error: null,
     }
+    this.options.shortUrl.reset()
     this.options.localServer.setPublicUrl(null)
     this.emitState()
     await this.options.tunnel.restart()
     return this.getState()
+  }
+
+  async generateShortUrl(): Promise<ShortUrlState> {
+    const target = this.options.localServer.getJoinUrl()
+    const state = await this.options.shortUrl.ensure(target)
+    this.emitState()
+    return state
   }
 
   clearDevices(): AppRuntimeState {
@@ -222,7 +223,10 @@ export class AppService extends EventEmitter {
   }
 
   async getQrCode(): Promise<string | null> {
-    const url = this.options.localServer.getJoinUrl()
+    const shortUrl = this.options.shortUrl.getState()
+    const url = shortUrl.status === 'ready' && shortUrl.url
+      ? shortUrl.url
+      : this.options.localServer.getJoinUrl()
     if (!url) {
       return null
     }
@@ -233,7 +237,7 @@ export class AppService extends EventEmitter {
       width: 512,
       margin: 1,
       errorCorrectionLevel: 'M',
-      color: { dark: '#0b1220', light: '#ffffff' },
+      color: { dark: '#2b2b27', light: '#f7f5ef' },
     })
     this.qrCache = { url, dataUrl }
     return dataUrl
@@ -242,30 +246,30 @@ export class AppService extends EventEmitter {
   resetSettings(): PublicSettings {
     const updated = this.options.settings.reset()
     this.emit('theme', updated.theme)
-    if (this.tunnelState.status !== 'disabled') {
-      void this.restartTunnel()
-    }
     return updated
   }
 
-  handleTunnelUpdate(update: Omit<TunnelState, 'startedAt'> & { startedAt?: number | null }): void {
+  handleTunnelUpdate(update: TunnelStateUpdateLike): void {
     const wasOnline = this.tunnelState.status === 'online'
+    const previousUrl = this.tunnelState.publicUrl
     this.tunnelState = {
       status: update.status,
-      provider: update.provider,
       publicUrl: update.publicUrl,
       error: update.error,
       startedAt: update.status === 'online'
-        ? (wasOnline
+        ? (wasOnline && previousUrl === update.publicUrl
             ? this.tunnelState.startedAt
             : (update.startedAt ?? Date.now()))
         : null,
     }
     if (update.status === 'online' && update.publicUrl) {
-      this.options.settings.setLastPublicUrl(update.publicUrl)
+      if (previousUrl !== update.publicUrl) {
+        this.options.shortUrl.reset()
+      }
       this.options.localServer.setPublicUrl(update.publicUrl)
     }
-    else if (update.status !== 'online') {
+    else {
+      this.options.shortUrl.reset()
       this.options.localServer.setPublicUrl(null)
     }
     this.emitState()
@@ -285,6 +289,7 @@ export class AppService extends EventEmitter {
       clearTimeout(this.stateTimer)
       this.stateTimer = null
     }
+    this.options.shortUrl.reset()
     this.removeAllListeners()
     await this.options.tunnel.stop()
     this.options.liveState.clear()
@@ -307,6 +312,13 @@ export class AppService extends EventEmitter {
   private emitState(): void {
     this.emit('state', this.getState())
   }
+}
+
+interface TunnelStateUpdateLike {
+  status: TunnelState['status']
+  publicUrl: string | null
+  error: string | null
+  startedAt?: number | null
 }
 
 function portErrorMessage(error: unknown, port: number, label: string): string {
@@ -337,6 +349,7 @@ export function createAppService(input: {
   devMode?: boolean
   mockTunnel?: boolean
   cloudflaredPath: string
+  shortUrlCreate?: (target: string) => Promise<CreatedShortUrl>
   logger: AppServiceOptions['logger']
 }): AppService {
   const liveState = new LiveState()
@@ -360,6 +373,10 @@ export function createAppService(input: {
     sessionToken,
     log: input.logger,
   })
+  const shortUrl = new ShortUrlManager({
+    create: input.shortUrlCreate,
+    logger: input.logger,
+  })
   let appService: AppService
   const tunnel: TunnelController = input.mockTunnel
     ? new MockTunnelManager({
@@ -378,6 +395,7 @@ export function createAppService(input: {
     localServer,
     sessionToken,
     tunnel,
+    shortUrl,
     db: input.db,
     logger: input.logger,
     publicPort: input.publicPort,
