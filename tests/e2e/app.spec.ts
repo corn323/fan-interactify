@@ -61,6 +61,38 @@ function titleLineCount(page: Page): Promise<number> {
   })
 }
 
+interface HomeMetrics {
+  contentCenterX: number
+  heroCenterX: number
+  footerCenterX: number
+  heroTopGap: number
+  footerInside: boolean
+}
+
+function homeMetrics(page: Page): Promise<HomeMetrics> {
+  return page.evaluate(() => {
+    const content = document.querySelector('.app-content')?.getBoundingClientRect()
+    const hero = document.querySelector('.home-hero')?.getBoundingClientRect()
+    const footer = document.querySelector('.home-footer')?.getBoundingClientRect()
+    if (!content || !hero || !footer) {
+      return {
+        contentCenterX: -1,
+        heroCenterX: -2,
+        footerCenterX: -3,
+        heroTopGap: -1,
+        footerInside: false,
+      }
+    }
+    return {
+      contentCenterX: content.left + content.width / 2,
+      heroCenterX: hero.left + hero.width / 2,
+      footerCenterX: footer.left + footer.width / 2,
+      heroTopGap: hero.top - content.top,
+      footerInside: footer.bottom <= content.bottom + 1,
+    }
+  })
+}
+
 function overlaps(
   first: { x: number, y: number, width: number, height: number } | null,
   second: { x: number, y: number, width: number, height: number } | null,
@@ -119,11 +151,21 @@ test('desktop app opens the home page first and keeps the three tabs working', a
 
     await expect(window).toHaveTitle(/Fan-Interactify/)
     await expect.poll(() => new URL(window.url()).pathname).toBe('/')
+    const initialSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getContentSize())
+    expect(initialSize?.[0]).toBeCloseTo(1120, -1)
+    expect(initialSize?.[1]).toBeCloseTo(720, -1)
+    const minimumSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getMinimumSize())
+    expect(minimumSize).toEqual([1120, 650])
     await expect(window.locator('.home-title')).toHaveText('讓觀眾的應援，即時出現在直播畫面')
     await expect.poll(() => titleLineCount(window)).toBe(1)
 
-    await expect(window.locator('.feature-list')).toHaveCount(0)
-    await expect(window.locator('.home-section')).toHaveCount(0)
+    await expect(window.locator('.stick-stage')).toHaveCount(0)
+    await expect(window.locator('.home-features')).toBeVisible()
+    await expect(window.locator('.home-feature')).toHaveCount(4)
+    await expect(window.locator('.home-features')).toContainText('手機感測互動')
+    await expect(window.locator('.home-features')).toContainText('多人即時同步')
+    await expect(window.locator('.home-features')).toContainText('OBS 透明畫面')
+    await expect(window.locator('.home-features')).toContainText('自訂應援物')
     await expect(window.locator('#developer')).toHaveCount(1)
     await expect(window.locator('footer#developer')).toHaveCount(1)
     await expect(window.locator('footer#developer')).toContainText('免費使用')
@@ -132,12 +174,37 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await expect(window.getByRole('link', { name: '玉米的個人網站' })).toHaveAttribute('href', 'https://web.corn323.com')
     await expect(window.getByRole('link', { name: 'GitHub 專案' })).toHaveAttribute('href', 'https://github.com/corn323/fan-interactify')
     await expect(window.getByRole('link', { name: '首頁' })).toHaveAttribute('aria-current', 'page')
+    await expect(window.getByRole('link', { name: '開始使用' })).toBeVisible()
+    await expect(window.getByRole('link', { name: '自訂螢光棒' })).toBeVisible()
     await expect(window.getByRole('button', { name: '啟動服務' })).toHaveCount(0)
     await expect(window.getByRole('button', { name: '停止服務' })).toHaveCount(0)
-    await window.screenshot({ path: 'test-results/home.png' })
 
-    await setWindowSize(app, 960, 640)
-    await expect.poll(() => titleLineCount(window)).toBe(1)
+    for (const viewport of [
+      { width: 1120, height: 720 },
+      { width: 1120, height: 650 },
+      { width: 1920, height: 1080 },
+    ]) {
+      await setWindowSize(app, viewport.width, viewport.height)
+      await expect.poll(() => titleLineCount(window), { timeout: 10_000 }).toBe(1)
+      const metrics = await homeMetrics(window)
+      expect(Math.abs(metrics.heroCenterX - metrics.contentCenterX)).toBeLessThanOrEqual(2)
+      expect(Math.abs(metrics.footerCenterX - metrics.contentCenterX)).toBeLessThanOrEqual(2)
+      expect(metrics.heroTopGap).toBeGreaterThanOrEqual(20)
+      expect(metrics.footerInside).toBe(true)
+      await expect.poll(() => horizontalOverflow(window), { timeout: 10_000 }).toBeLessThanOrEqual(1)
+      await expect.poll(() => verticalOverflow(window), { timeout: 10_000 }).toBeLessThanOrEqual(1)
+      await window.screenshot({ path: `test-results/home-${viewport.width}x${viewport.height}.png` })
+    }
+    await setWindowSize(app, 1120, 720)
+
+    const homeThemeButton = window.locator('.titlebar-button').first()
+    const lightTheme = await window.locator('html').getAttribute('data-theme')
+    await homeThemeButton.click()
+    await expect(window.locator('html')).not.toHaveAttribute('data-theme', lightTheme ?? '')
+    await expect.poll(() => horizontalOverflow(window)).toBeLessThanOrEqual(1)
+    await window.screenshot({ path: 'test-results/home-dark.png' })
+    await homeThemeButton.click()
+    await expect(window.locator('html')).toHaveAttribute('data-theme', lightTheme ?? '')
 
     await window.getByRole('link', { name: '設定' }).click()
     await expect.poll(() => new URL(window.url()).pathname).toBe('/settings')
@@ -177,8 +244,8 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await expect(window.locator('#share-tips')).toHaveCount(0)
 
     for (const viewport of [
-      { width: 1120, height: 760 },
-      { width: 960, height: 640 },
+      { width: 1120, height: 720 },
+      { width: 1120, height: 650 },
       { width: 1920, height: 1080 },
     ]) {
       await setWindowSize(app, viewport.width, viewport.height)
@@ -186,7 +253,7 @@ test('desktop app opens the home page first and keeps the three tabs working', a
       await expect.poll(() => verticalOverflow(window), { timeout: 10_000 }).toBeLessThanOrEqual(1)
       await window.screenshot({ path: `test-results/settings-${viewport.width}x${viewport.height}.png` })
     }
-    await setWindowSize(app, 1120, 760)
+    await setWindowSize(app, 1120, 720)
 
     await stubShortUrl(app, 'success')
     await window.getByRole('button', { name: '啟動服務' }).click()
@@ -196,13 +263,13 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await window.screenshot({ path: 'test-results/settings-online.png' })
 
     for (const viewport of [
-      { width: 1120, height: 760 },
-      { width: 960, height: 640 },
+      { width: 1120, height: 720 },
+      { width: 1120, height: 650 },
     ]) {
       await setWindowSize(app, viewport.width, viewport.height)
       await expect.poll(() => verticalOverflow(window), { timeout: 10_000 }).toBeLessThanOrEqual(1)
     }
-    await setWindowSize(app, 1120, 760)
+    await setWindowSize(app, 1120, 720)
 
     await window.getByRole('button', { name: '產生短網址' }).click()
     await expect(window.locator('.share-url.short')).toContainText(MOCK_SHORT_URL, { timeout: 15_000 })
@@ -222,13 +289,13 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await expect(window.locator('.share-url.short')).toContainText(MOCK_SHORT_URL, { timeout: 15_000 })
 
     for (const viewport of [
-      { width: 1120, height: 760 },
-      { width: 960, height: 640 },
+      { width: 1120, height: 720 },
+      { width: 1120, height: 650 },
     ]) {
       await setWindowSize(app, viewport.width, viewport.height)
       await expect.poll(() => verticalOverflow(window), { timeout: 10_000 }).toBeLessThanOrEqual(1)
     }
-    await setWindowSize(app, 1120, 760)
+    await setWindowSize(app, 1120, 720)
 
     await window.getByRole('button', { name: '停止服務' }).click()
     await expect(window.locator('.connection-value')).toHaveText('互動服務未啟動')

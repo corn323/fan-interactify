@@ -110,7 +110,7 @@ async function createHarness(options: {
   })
 
   const wavingItems = new WavingItemStore({
-    publicDir: path.join(process.cwd(), 'server', 'public'),
+    publicDir: path.join(process.cwd(), 'audience'),
     assetsDir: path.join(os.tmpdir(), 'fan-interactify-test-waving-items'),
     getSettings: () => settings.get().wavingItem,
   })

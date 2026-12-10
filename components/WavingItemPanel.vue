@@ -133,7 +133,7 @@ onMounted(() => {
     </div>
 
     <div class="controls">
-      <div class="control-block">
+      <section class="control-block">
         <p class="control-label">
           應援物種類
         </p>
@@ -164,9 +164,9 @@ onMounted(() => {
         <p v-if="importError" class="control-error" role="alert">
           {{ importError }}
         </p>
-      </div>
+      </section>
 
-      <div class="control-block">
+      <section class="control-block">
         <div class="control-row">
           <div>
             <p class="control-label">
@@ -216,9 +216,9 @@ onMounted(() => {
         >
           {{ importing ? '匯入中…' : '匯入自訂圖片（PNG / WebP）' }}
         </button>
-      </div>
+      </section>
 
-      <div class="control-block">
+      <section class="control-block">
         <label class="field" for="waving-size">
           <span class="field-label">
             大小
@@ -258,7 +258,7 @@ onMounted(() => {
         <p class="control-hint">
           設定會立即同步到觀眾頁面與 OBS，不需要重新啟動服務。
         </p>
-      </div>
+      </section>
     </div>
   </div>
 </template>
@@ -266,15 +266,15 @@ onMounted(() => {
 <style scoped>
 .waving-grid {
   display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-  gap: 20px;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+  gap: 16px;
   align-items: stretch;
 }
 
 .preview-card {
   display: flex;
   flex-direction: column;
-  padding: 18px;
+  padding: 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -284,11 +284,14 @@ onMounted(() => {
   position: relative;
   display: grid;
   flex: 1;
-  min-height: 268px;
+  min-height: 250px;
   place-items: center;
   overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background:
+    radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--preview-color) 14%, transparent), transparent 62%),
+    var(--surface-2);
 }
 
 .preview-glow {
@@ -306,7 +309,7 @@ onMounted(() => {
   position: relative;
   width: auto;
   max-width: 72%;
-  height: 210px;
+  height: 200px;
   object-fit: contain;
   transform-origin: 50% 88%;
   animation: preview-sway 4.2s ease-in-out infinite;
@@ -318,7 +321,7 @@ onMounted(() => {
 
 .preview-empty {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
 }
 
 @keyframes preview-sway {
@@ -337,65 +340,69 @@ onMounted(() => {
 }
 
 .preview-name {
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 700;
 }
 
 .preview-note {
   margin-top: 2px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 .controls {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.control-block {
-  padding: 18px;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
 }
 
+.control-block {
+  padding: 16px 18px;
+}
+
+.control-block + .control-block {
+  border-top: 1px solid var(--line);
+}
+
 .control-label {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 700;
 }
 
 .control-hint {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: 1.65;
 }
 
 .control-error {
-  margin-top: 10px;
+  margin-top: 8px;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .preset {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
-  padding: 12px 6px 10px;
+  gap: 6px;
+  padding: 10px 6px 9px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 650;
   line-height: 1.3;
   text-align: center;
@@ -408,14 +415,14 @@ onMounted(() => {
 }
 
 .preset.active {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .preset-icon {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
 }
 
 .control-row {
@@ -427,10 +434,10 @@ onMounted(() => {
 
 .color-input {
   width: 44px;
-  height: 32px;
+  height: 30px;
   padding: 2px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--input-bg);
   cursor: pointer;
 }
@@ -439,33 +446,33 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 9px;
-  margin-top: 12px;
+  margin-top: 11px;
 }
 
 .swatch {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 2px solid var(--surface);
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--line-strong);
 }
 
 .swatch.active {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-strong);
 }
 
 .import-button {
-  margin-top: 10px;
+  margin-top: 9px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .field + .field {
-  margin-top: 14px;
+  margin-top: 12px;
 }
 
 .field-label {
@@ -474,7 +481,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   color: var(--text-soft);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 650;
 }
 
@@ -486,8 +493,8 @@ onMounted(() => {
 
 .range {
   width: 100%;
-  height: 22px;
-  accent-color: var(--accent);
+  height: 20px;
+  accent-color: var(--accent-strong);
   cursor: pointer;
 }
 
@@ -497,7 +504,21 @@ onMounted(() => {
   }
 
   .preview-stage {
-    min-height: 230px;
+    min-height: 220px;
+  }
+}
+
+@media (max-height: 690px) {
+  .preview-stage {
+    min-height: 190px;
+  }
+
+  .preview-stick {
+    height: 170px;
+  }
+
+  .control-block {
+    padding: 13px 16px;
   }
 }
 </style>

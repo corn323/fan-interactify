@@ -14,7 +14,7 @@
   ],
   "extraResources": [
     {
-      "from": "server/public",
+      "from": "audience",
       "to": "public",
       "filter": ["**/*"]
     },

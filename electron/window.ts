@@ -9,7 +9,9 @@ export interface MainWindowOptions {
   icon?: string
 }
 
-export const INITIAL_ROUTE = '/settings'
+export const INITIAL_ROUTE = '/'
+export const WINDOW_DEFAULT_WIDTH = 1120
+export const WINDOW_DEFAULT_HEIGHT = 650
 export const WINDOW_MIN_WIDTH = 1120
 export const WINDOW_MIN_HEIGHT = 650
 
@@ -21,6 +23,8 @@ export function resolveInitialUrl(devServerUrl: string | null): string {
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const win = new BrowserWindow({
+    width: WINDOW_DEFAULT_WIDTH,
+    height: WINDOW_DEFAULT_HEIGHT,
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     show: false,

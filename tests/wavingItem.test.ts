@@ -46,7 +46,7 @@ function createStore(initial: WavingItemSettings = DEFAULT_WAVING_ITEM): {
   let current = { ...initial }
   const assetsDir = path.join(tempDir(), 'waving-items')
   const store = new WavingItemStore({
-    publicDir: path.join(process.cwd(), 'server', 'public'),
+    publicDir: path.join(process.cwd(), 'audience'),
     assetsDir,
     getSettings: () => current,
   })
@@ -135,7 +135,7 @@ describe('wavingItemStore', () => {
     set({ ...DEFAULT_WAVING_ITEM, preset: 'custom', customAssetId: `${'a'.repeat(32)}.png` })
     const asset = store.readCurrentAsset()
     expect(asset.contentType).toBe('image/png')
-    expect(asset.data.equals(fs.readFileSync(path.join(process.cwd(), 'server', 'public', 'lightStick.png')))).toBe(true)
+    expect(asset.data.equals(fs.readFileSync(path.join(process.cwd(), 'audience', 'lightStick.png')))).toBe(true)
   })
 
   it('rejects invalid custom images and prunes unused files', () => {

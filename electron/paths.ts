@@ -21,7 +21,7 @@ export function preloadFile(): string {
 export function audienceDir(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, 'public')
-    : path.join(app.getAppPath(), 'server', 'public')
+    : path.join(app.getAppPath(), 'audience')
 }
 
 export function interactionPageDir(): string {

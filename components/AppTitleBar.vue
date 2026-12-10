@@ -119,7 +119,7 @@ function close(): void {
   align-items: center;
   gap: 8px;
   padding-left: 16px;
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .brand-mark {
@@ -167,7 +167,7 @@ function close(): void {
 
 .nav-tab.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .titlebar-drag {

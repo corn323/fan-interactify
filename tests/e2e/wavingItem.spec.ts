@@ -123,7 +123,7 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
 
     await expect.poll(() => groupCenterOffset(window), { timeout: 10_000 }).toBeLessThanOrEqual(10)
 
-    await setWindowSize(app, 960, 640)
+    await setWindowSize(app, 1120, 650)
     const compactLayout = await window.evaluate(() => {
       const content = document.querySelector('.app-content')
       const group = document.querySelector('.waving-group')?.getBoundingClientRect()
@@ -143,7 +143,7 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
     else {
       expect(compactLayout.overflow).toBeGreaterThan(0)
     }
-    await setWindowSize(app, 1120, 760)
+    await setWindowSize(app, 1120, 720)
 
     const session = await devSession()
     const obsPage = await openWindow(app, 'http://127.0.0.1:3001/interactionPage')

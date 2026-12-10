@@ -72,7 +72,7 @@ async function copy(key: string, text: string): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px;
+  padding: 18px;
   scroll-margin-top: 14px;
 }
 
@@ -81,7 +81,7 @@ async function copy(key: string, text: string): Promise<void> {
 }
 
 .obs-panel .panel-title {
-  font-size: 14px;
+  font-size: var(--fs-base);
 }
 
 .obs-url-row {
@@ -128,10 +128,11 @@ async function copy(key: string, text: string): Promise<void> {
 }
 
 .obs-note {
+  margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: 1.65;
 }
 </style>

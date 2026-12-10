@@ -14,6 +14,8 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 **Electron 啟動後會先進入首頁 `/`**，不論是 `npm run dev` 或正式打包版本。需要啟動直播服務時，再從標題列切換到「設定」。
 
+桌面視窗預設大小為 1120 × 720，最小尺寸為 1120 × 650；視窗較小時頁面可以正常捲動。
+
 舊網址仍可使用：`/obs` 導向 `/settings#obs`、`/preferences` 導向 `/waving-items`、`/data` 導向 `/settings`、`/about` 導向 `/#developer`。
 
 ## 系統需求
@@ -70,6 +72,8 @@ npm run dev
 | `http://127.0.0.1:3001` | 觀眾服務（公開頁面與 WebSocket），需在應用程式中啟動服務 |
 | `http://127.0.0.1:3002` | 本機控制服務、模擬器與 OBS 資料來源 |
 | `http://localhost:3001/interactionPage` | OBS 透明互動畫面 |
+
+觀眾頁面放在專案根目錄的 `audience/`，由觀眾服務直接提供；它不在 Nuxt 的 `server/public` 裡，因此 `http://127.0.0.1:3000/` 永遠是桌面 App 的首頁，不會變成觀眾的螢光棒頁面。
 
 `npm run dev` 開啟的是 Electron；單獨用瀏覽器開啟 `localhost:3000` 只會看到沒有桌面功能的預覽。
 
@@ -131,7 +135,7 @@ components/                共用介面元件（標題列、QR Code、OBS 說明
 plugins/appBridge.ts       Renderer 與 Electron 的橋接狀態
 electron/                  Electron 主程式、preload、系統匣、本機／公開服務
 electron/services/         觀眾與 OBS 伺服器、螢光棒資產、設定、資料庫
-server/public/             觀眾手機端頁面與內建螢光棒圖片
+audience/                  觀眾手機端頁面與內建螢光棒圖片（由 3001 連接埠的觀眾服務提供，不屬於桌面 Renderer）
 server/dev/simulator/      開發用方向感測器模擬器（不打包）
 interactionPage/           OBS 頁面來源
 scripts/                   建置、開發啟動、下載與驗證腳本

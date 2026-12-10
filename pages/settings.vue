@@ -165,9 +165,9 @@ watch(() => route.hash, () => {
 </script>
 
 <template>
-  <div class="page workspace settings-page">
-    <header class="workspace-head settings-head">
-      <div>
+  <div class="page settings-page">
+    <header class="settings-head">
+      <div class="settings-head-copy">
         <h1 class="page-title">
           設定
         </h1>
@@ -186,18 +186,28 @@ watch(() => route.hash, () => {
       <span>{{ displayError }}</span>
     </div>
 
-    <section class="workspace-section connection-section" aria-label="直播連線">
+    <section class="connection-section" aria-label="直播連線">
       <div class="connection-bar" aria-live="polite">
+        <div class="connection-info">
+          <p class="connection-value">
+            {{ serviceRunning ? (tunnelOnline ? '互動服務已就緒' : '互動服務運行中') : '互動服務未啟動' }}
+          </p>
+          <p class="connection-meta">
+            {{ serviceDetail }}
+          </p>
+        </div>
+
         <div class="connection-actions">
-          <button
-            v-if="!serviceRunning"
-            class="btn primary"
-            type="button"
-            :disabled="busy || servicePending"
-            @click="startService"
-          >
-            {{ state.service.status === 'starting' ? '啟動中…' : '啟動服務' }}
-          </button>
+          <template v-if="!serviceRunning">
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="busy || servicePending"
+              @click="startService"
+            >
+              {{ state.service.status === 'starting' ? '啟動中…' : '啟動服務' }}
+            </button>
+          </template>
           <template v-else>
             <button
               v-if="!tunnelOnline && !tunnelPending"
@@ -222,14 +232,6 @@ watch(() => route.hash, () => {
             </button>
           </template>
         </div>
-        <div class="connection-info">
-          <p class="connection-value">
-            {{ serviceRunning ? (tunnelOnline ? '互動服務已就緒' : '互動服務運行中') : '互動服務未啟動' }}
-          </p>
-          <p class="connection-meta">
-            {{ serviceDetail }}
-          </p>
-        </div>
       </div>
 
       <ul class="status-line" aria-label="服務狀態">
@@ -249,35 +251,35 @@ watch(() => route.hash, () => {
           {{ state.deviceCount }} 位觀眾在線
         </li>
       </ul>
-
-      <div class="grid grid-main settings-grid">
-        <section class="panel share-panel">
-          <div class="panel-head">
-            <h2 class="panel-title">
-              觀眾連線
-            </h2>
-            <span class="panel-hint">Cloudflare Quick Tunnel</span>
-          </div>
-
-          <QrPanel
-            :online="tunnelOnline"
-            :pending="tunnelPending"
-            :stopped="!serviceRunning"
-            :error="hasTunnelError ? tunnelError : null"
-            :url="publicUrl"
-            :image="qrCode"
-            :short-url="shortUrl"
-            :short-busy="busy"
-            :resolve-url="getJoinUrl"
-            @restart="restartTunnel"
-            @settings="startTunnel"
-            @generate-short="generateShortUrl(shortUrl.status === 'ready')"
-          />
-        </section>
-
-        <ObsGuide />
-      </div>
     </section>
+
+    <div class="grid settings-grid">
+      <section class="panel share-panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            觀眾連線
+          </h2>
+          <span class="panel-hint">Cloudflare Quick Tunnel</span>
+        </div>
+
+        <QrPanel
+          :online="tunnelOnline"
+          :pending="tunnelPending"
+          :stopped="!serviceRunning"
+          :error="hasTunnelError ? tunnelError : null"
+          :url="publicUrl"
+          :image="qrCode"
+          :short-url="shortUrl"
+          :short-busy="busy"
+          :resolve-url="getJoinUrl"
+          @restart="restartTunnel"
+          @settings="startTunnel"
+          @generate-short="generateShortUrl(shortUrl.status === 'ready')"
+        />
+      </section>
+
+      <ObsGuide />
+    </div>
 
     <div class="tips-dock">
       <button
@@ -326,26 +328,33 @@ watch(() => route.hash, () => {
 
 <style scoped>
 .settings-page {
+  display: flex;
+  flex-direction: column;
   gap: 14px;
-  padding-top: 18px;
-  padding-bottom: 22px;
+  padding-block: 22px;
+}
+
+@supports (justify-content: safe center) {
+  .settings-page {
+    justify-content: safe center;
+  }
 }
 
 .settings-head {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.settings-head .page-title {
-  font-size: 22px;
-}
-
-.settings-head .page-subtitle {
-  margin-top: 3px;
-  font-size: 12.5px;
+.settings-head-copy {
+  min-width: 0;
 }
 
 .connection-section {
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
 .connection-bar {
@@ -353,27 +362,18 @@ watch(() => route.hash, () => {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  padding: 12px 14px;
+  padding: 13px 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-}
-
-.connection-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  gap: 8px;
-  order: -1;
 }
 
 .connection-info {
   min-width: 0;
-  text-align: right;
 }
 
 .connection-value {
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: 700;
 }
 
@@ -381,27 +381,33 @@ watch(() => route.hash, () => {
   overflow: hidden;
   margin-top: 1px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.connection-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .status-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 18px;
-  margin: 0;
-  padding: 0 2px;
+  gap: 2px 16px;
+  padding: 0 3px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   list-style: none;
 }
 
 .status-line li {
   display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
 }
 
 .status-label {
@@ -418,20 +424,21 @@ watch(() => route.hash, () => {
 }
 
 .settings-grid {
-  gap: 12px;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  align-items: stretch;
 }
 
 .share-panel {
-  padding: 16px;
+  display: flex;
+  flex-direction: column;
 }
 
 .share-panel .panel-head {
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .share-panel .panel-title {
-  font-size: 14px;
+  font-size: var(--fs-base);
 }
 
 .tips-dock {
@@ -455,7 +462,7 @@ watch(() => route.hash, () => {
 .tips-button:hover,
 .tips-button[aria-expanded="true"] {
   border-color: var(--accent-line);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .tips-button svg {
@@ -474,8 +481,8 @@ watch(() => route.hash, () => {
   background: var(--dialog);
   box-shadow: var(--shadow-md);
   color: var(--text-soft);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: 1.65;
 }
 
 .tips-head {
@@ -488,7 +495,7 @@ watch(() => route.hash, () => {
 
 .tips-title {
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 700;
 }
 
@@ -516,19 +523,15 @@ watch(() => route.hash, () => {
 .tips-popover ul {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin: 0;
-  padding-left: 16px;
+  gap: 4px;
+  padding-left: 15px;
 }
 
 @media (max-width: 900px) {
   .connection-bar {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .connection-info {
-    text-align: left;
+    gap: 12px;
   }
 
   .settings-grid {
