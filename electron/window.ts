@@ -10,7 +10,7 @@ export interface MainWindowOptions {
 }
 
 export const INITIAL_ROUTE = '/settings'
-export const WINDOW_MIN_WIDTH = 960
+export const WINDOW_MIN_WIDTH = 1120
 export const WINDOW_MIN_HEIGHT = 650
 
 export function resolveInitialUrl(devServerUrl: string | null): string {
