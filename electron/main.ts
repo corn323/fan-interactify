@@ -26,13 +26,11 @@ import { createAppService } from './services/appService'
 import { openDatabase } from './services/database'
 import { SettingsStore } from './services/settings'
 import { createTrayController } from './tray'
-import { createMainWindow } from './window'
+import { createMainWindow, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from './window'
 import { hideWindowToTray, showWindowFromTray } from './windowVisibility'
 
 const PUBLIC_PORT = 3001
 const LOCAL_PORT = 3002
-const MIN_WINDOW_WIDTH = 1080
-const MIN_WINDOW_HEIGHT = 870
 
 const userDataOverride = process.env.FAN_INTERACTIFY_USER_DATA_DIR
 if (userDataOverride) {
@@ -82,11 +80,11 @@ function iconPath(): string | undefined {
 function trayIcon(): NativeImage | null {
   const candidates = app.isPackaged
     ? [
-      path.join(process.resourcesPath, 'icon.png'),
-    ]
+        path.join(process.resourcesPath, 'icon.png'),
+      ]
     : [
-      path.join(app.getAppPath(), 'assets', 'icon.png'),
-    ]
+        path.join(app.getAppPath(), 'assets', 'icon.png'),
+      ]
   const file = candidates.find(candidate => fs.existsSync(candidate))
   if (!file) {
     return null
@@ -153,11 +151,13 @@ function applyRendererCsp(): void {
 }
 
 function ensureMinimumWindowSize(win: BrowserWindow): void {
-  win.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+  win.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
   const [currentWidth, currentHeight] = win.getSize()
-  if (typeof currentWidth !== 'number' || typeof currentHeight !== 'number') return;
-  const targetWidth = Math.max(MIN_WINDOW_WIDTH, currentWidth)
-  const targetHeight = Math.max(MIN_WINDOW_HEIGHT, currentHeight)
+  if (currentWidth === undefined || currentHeight === undefined) {
+    return
+  }
+  const targetWidth = Math.max(WINDOW_MIN_WIDTH, currentWidth)
+  const targetHeight = Math.max(WINDOW_MIN_HEIGHT, currentHeight)
   if (targetWidth !== currentWidth || targetHeight !== currentHeight) {
     win.setSize(targetWidth, targetHeight)
   }

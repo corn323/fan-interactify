@@ -80,7 +80,9 @@ test('serves audience and OBS pages and rejects unauthorized sockets', async () 
   let socket: WebSocket | null = null
   try {
     const window = await app.firstWindow()
-    await expect.poll(() => window.url()).toMatch(/\/settings$/)
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/')
+    await window.getByRole('link', { name: '設定' }).click()
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/settings')
     await expect(window.locator('.page-title')).toHaveText('設定')
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })

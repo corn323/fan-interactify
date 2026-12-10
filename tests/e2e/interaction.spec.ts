@@ -93,6 +93,9 @@ test('device orientation flows through the public WebSocket into LiveState and O
   const pages: Page[] = []
   try {
     const window = await app.firstWindow()
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/')
+    await window.getByRole('link', { name: '設定' }).click()
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/settings')
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
 

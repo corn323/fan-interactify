@@ -44,7 +44,7 @@ export interface BridgeApi {
   getQrCode: () => Promise<string | null>
   getJoinUrl: () => Promise<string | null>
   getShortUrl: () => Promise<ShortUrlState>
-  generateShortUrl: () => Promise<ShortUrlState>
+  generateShortUrl: (force?: boolean) => Promise<ShortUrlState>
   service: {
     start: () => Promise<AppRuntimeState>
     stop: () => Promise<AppRuntimeState>

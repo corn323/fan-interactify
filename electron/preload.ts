@@ -23,7 +23,7 @@ const bridge: BridgeApi = {
   getQrCode: () => invoke(IPC_CHANNELS.getQrCode),
   getJoinUrl: () => invoke(IPC_CHANNELS.getJoinUrl),
   getShortUrl: () => invoke(IPC_CHANNELS.getShortUrl),
-  generateShortUrl: () => invoke(IPC_CHANNELS.generateShortUrl),
+  generateShortUrl: (force?: boolean) => invoke(IPC_CHANNELS.generateShortUrl, force),
   service: {
     start: () => invoke(IPC_CHANNELS.serviceStart),
     stop: () => invoke(IPC_CHANNELS.serviceStop),

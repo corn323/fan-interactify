@@ -34,52 +34,31 @@ async function copy(key: string, text: string): Promise<void> {
 </script>
 
 <template>
-  <section class="panel obs-panel">
-    <div class="obs-top">
-      <div class="obs-url-block">
-        <p class="obs-label">
-          OBS 瀏覽器來源網址
-        </p>
-        <div class="copy-field">
-          <code>{{ OBS_URL }}</code>
-          <button class="btn sm primary" type="button" @click="copy('url', OBS_URL)">
-            {{ copied === 'url' ? '已複製' : '複製' }}
-          </button>
-        </div>
-      </div>
-
-      <dl class="obs-specs">
-        <div class="obs-spec">
-          <dt>解析度</dt>
-          <dd>1920 × 1080</dd>
-        </div>
-        <div class="obs-spec">
-          <dt>背景</dt>
-          <dd>透明</dd>
-        </div>
-        <div class="obs-spec">
-          <dt>QR Code</dt>
-          <dd>左上角，可裁切</dd>
-        </div>
-      </dl>
+  <section id="obs" class="panel obs-panel" aria-labelledby="obs-heading">
+    <div class="panel-head">
+      <h2 id="obs-heading" class="panel-title">
+        OBS 設定
+      </h2>
+      <span class="panel-hint">透明的互動畫面</span>
     </div>
 
-    <ol class="obs-list">
-      <li class="obs-step">
-        <div class="obs-step-body">
-          <p>在 OBS 新增「瀏覽器」來源，貼上上面的網址。</p>
-        </div>
-      </li>
-      <li class="obs-step">
-        <div class="obs-step-body">
-          <p>將寬高設為 1920 × 1080；背景會自動保持透明。</p>
-        </div>
-      </li>
-      <li class="obs-step">
-        <div class="obs-step-body">
-          <p>需要更新畫面時，對來源按「重新整理」即可，不需要重啟服務。</p>
-        </div>
-      </li>
+    <div class="obs-url-row">
+      <code>{{ OBS_URL }}</code>
+      <button class="btn sm" type="button" @click="copy('url', OBS_URL)">
+        {{ copied === 'url' ? '已複製' : '複製' }}
+      </button>
+    </div>
+
+    <p class="obs-specs">
+      <span><span class="obs-spec-label">解析度</span> <span class="obs-spec-value">1920 × 1080</span></span>
+      <span><span class="obs-spec-label">背景</span> <span class="obs-spec-value">透明</span></span>
+      <span><span class="obs-spec-label">QR Code</span> <span class="obs-spec-value">左上角，需要時可裁切</span></span>
+    </p>
+
+    <ol class="obs-steps">
+      <li>在 OBS 新增「瀏覽器」來源，貼上上面的網址。</li>
+      <li>寬高設為 1920 × 1080，背景會自動保持透明。</li>
+      <li>需要更新畫面時，對來源按「重新整理」，不需重啟服務。</li>
     </ol>
 
     <p class="obs-note">
@@ -92,58 +71,67 @@ async function copy(key: string, text: string): Promise<void> {
 .obs-panel {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 10px;
+  padding: 16px;
+  scroll-margin-top: 14px;
 }
 
-.obs-top {
+.obs-panel .panel-head {
+  margin-bottom: 2px;
+}
+
+.obs-panel .panel-title {
+  font-size: 14px;
+}
+
+.obs-url-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
+  align-items: center;
+  gap: 8px;
 }
 
-.obs-url-block {
+.obs-url-row code {
   flex: 1;
-  min-width: min(100%, 320px);
-}
-
-.obs-label {
-  margin-bottom: 7px;
-  color: var(--muted);
+  min-width: 0;
+  padding: 7px 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-soft);
   font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .obs-specs {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 0;
-}
-
-.obs-spec {
-  padding: 7px 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-2);
-}
-
-.obs-spec dt {
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 650;
-}
-
-.obs-spec dd {
-  margin: 1px 0 0;
+  gap: 3px 14px;
   color: var(--text-soft);
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: 12px;
 }
 
-.obs-list {
-  gap: 12px;
+.obs-spec-label {
+  color: var(--muted);
+}
+
+.obs-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 17px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.obs-note {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
 }
 </style>

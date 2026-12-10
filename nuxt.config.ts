@@ -12,7 +12,7 @@ export default defineNuxtConfig({
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { name: 'theme-color', content: '#0e1116' },
+        { name: 'theme-color', content: '#f8f2f1' },
         { name: 'description', content: '直播互動應援工具' },
       ],
       script: [

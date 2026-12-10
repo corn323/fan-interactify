@@ -8,11 +8,11 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 | 分頁 | 路由 | 內容 |
 |---|---|---|
-| 首頁 | `/` | 專案介紹、功能簡介、開發者與 GitHub 連結、版本資訊 |
+| 首頁 | `/` | 產品介紹、版本資訊、免費使用與作者（玉米／corn323）、個人網站與 GitHub 連結 |
 | 設定 | `/settings` | 直播服務啟動／停止、Cloudflare Quick Tunnel、QR Code、原始網址與短網址、觀眾人數、OBS 設定 |
 | 螢光棒自訂 | `/waving-items` | 經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽 |
 
-**Electron 每次啟動都會直接進入 `/settings`**，不論是 `npm run dev` 或正式打包版本。首頁只是產品介紹，不會作為啟動畫面。
+**Electron 啟動後會先進入首頁 `/`**，不論是 `npm run dev` 或正式打包版本。需要啟動直播服務時，再從標題列切換到「設定」。
 
 舊網址仍可使用：`/obs` 導向 `/settings#obs`、`/preferences` 導向 `/waving-items`、`/data` 導向 `/settings`、`/about` 導向 `/#developer`。
 
@@ -25,7 +25,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 ## 使用流程
 
-1. 開啟 Fan-Interactify，啟動後直接進入「設定」。
+1. 開啟 Fan-Interactify；程式會先顯示首頁，切換到「設定」開始。
 2. 服務預設為停止；按下「啟動服務」。
 3. 等待 Cloudflare Quick Tunnel 建立，取得 QR Code 與公開網址。
 4. 需要短網址時，按下「產生短網址」；失敗時仍可分享原始網址。
@@ -60,7 +60,7 @@ npm ci
 npm run dev
 ```
 
-這個指令會依序建置 OBS 互動頁面、Electron 主程式與 preload，確認 cloudflared（缺少時只是無法建立公開連線），啟動 `127.0.0.1:3000` 的 Nuxt Renderer，等伺服器就緒後直接開啟 Electron，並載入 `http://127.0.0.1:3000/settings`。若 3000 連接埠已被占用，指令會顯示錯誤並結束。
+這個指令會依序建置 OBS 互動頁面、Electron 主程式與 preload，確認 cloudflared（缺少時只是無法建立公開連線），啟動 `127.0.0.1:3000` 的 Nuxt Renderer，等伺服器就緒後直接開啟 Electron，並載入首頁 `http://127.0.0.1:3000/`。若 3000 連接埠已被占用，指令會顯示錯誤並結束。
 
 開發時的三個網址用途不同，不能互相替代：
 
@@ -175,4 +175,5 @@ Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定�
 
 ### 感謝您使用 Fan-Interactify，讓我們一起為直播帶來更多互動與樂趣！
 
-聯絡方式：contact@corn323.com
+聯絡方式：contact@corn323.com  
+作者：玉米（corn323）・個人網站：https://web.corn323.com ・GitHub：https://github.com/corn323/fan-interactify

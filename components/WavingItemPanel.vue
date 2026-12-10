@@ -278,7 +278,6 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
 }
 
 .preview-stage {
@@ -359,7 +358,6 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
 }
 
 .control-label {

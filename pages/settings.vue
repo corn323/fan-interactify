@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppBridge } from '~/plugins/appBridge'
 
 useHead({ title: 'Fan-Interactify・設定' })
@@ -95,6 +95,37 @@ const shortUrlLabel = computed(() => {
   return '尚未建立'
 })
 
+const tipsOpen = ref(false)
+const tipsButton = ref<HTMLButtonElement | null>(null)
+const tipsPanel = ref<HTMLElement | null>(null)
+
+function toggleTips(): void {
+  tipsOpen.value = !tipsOpen.value
+}
+
+function closeTips(): void {
+  tipsOpen.value = false
+}
+
+function onTipsKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !tipsOpen.value) {
+    return
+  }
+  closeTips()
+  tipsButton.value?.focus()
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!tipsOpen.value) {
+    return
+  }
+  const target = event.target as Node
+  if (tipsPanel.value?.contains(target) || tipsButton.value?.contains(target)) {
+    return
+  }
+  closeTips()
+}
+
 async function onPrimaryAction(): Promise<void> {
   if (!serviceRunning.value) {
     await startService()
@@ -118,7 +149,14 @@ function scrollToHash(): void {
 }
 
 onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onTipsKeydown)
   void nextTick(scrollToHash)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onTipsKeydown)
 })
 
 watch(() => route.hash, () => {
@@ -127,12 +165,9 @@ watch(() => route.hash, () => {
 </script>
 
 <template>
-  <div class="page workspace">
-    <header class="workspace-head">
+  <div class="page workspace settings-page">
+    <header class="workspace-head settings-head">
       <div>
-        <p class="eyebrow">
-          Fan-Interactify
-        </p>
         <h1 class="page-title">
           設定
         </h1>
@@ -151,41 +186,12 @@ watch(() => route.hash, () => {
       <span>{{ displayError }}</span>
     </div>
 
-    <section class="workspace-section" aria-labelledby="connection-heading">
-      <div class="section-head">
-        <div>
-          <h2 id="connection-heading" class="section-heading">
-            直播連線
-          </h2>
-          <p class="section-lead">
-            啟動本機服務與 Cloudflare Quick Tunnel，讓觀眾加入互動。
-          </p>
-        </div>
-        <span class="device-count">{{ state.deviceCount }} 位觀眾在線</span>
-      </div>
-
-      <section class="connection-hero" aria-live="polite">
-        <div class="connection-info">
-          <span class="connection-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path d="M5 12.8a7 7 0 0 1 14 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-              <circle cx="12" cy="13" r="2.2" stroke="currentColor" stroke-width="1.8" />
-              <path d="M12 15.2V19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-          </span>
-          <div>
-            <p class="connection-value">
-              {{ serviceRunning ? (tunnelOnline ? '互動服務已就緒' : '互動服務運行中') : '互動服務未啟動' }}
-            </p>
-            <p class="connection-meta">
-              {{ serviceDetail }}
-            </p>
-          </div>
-        </div>
+    <section class="workspace-section connection-section" aria-label="直播連線">
+      <div class="connection-bar" aria-live="polite">
         <div class="connection-actions">
           <button
             v-if="!serviceRunning"
-            class="btn primary lg"
+            class="btn primary"
             type="button"
             :disabled="busy || servicePending"
             @click="startService"
@@ -216,55 +222,41 @@ watch(() => route.hash, () => {
             </button>
           </template>
         </div>
-      </section>
-
-      <div class="stat-grid">
-        <div class="stat">
-          <p class="stat-label">
-            本機服務
+        <div class="connection-info">
+          <p class="connection-value">
+            {{ serviceRunning ? (tunnelOnline ? '互動服務已就緒' : '互動服務運行中') : '互動服務未啟動' }}
           </p>
-          <p class="stat-value small">
-            {{ serviceLabel }}
-          </p>
-          <p class="stat-meta">
-            觀眾透過公開網址加入互動
-          </p>
-        </div>
-        <div class="stat">
-          <p class="stat-label">
-            Cloudflare 公開連線
-          </p>
-          <p class="stat-value small">
-            {{ tunnelLabel }}
-          </p>
-          <p class="stat-meta">
-            {{ publicUrl ? 'Quick Tunnel 已建立' : '啟動服務後自動建立' }}
-          </p>
-        </div>
-        <div class="stat">
-          <p class="stat-label">
-            短網址
-          </p>
-          <p class="stat-value small">
-            {{ shortUrlLabel }}
-          </p>
-          <p class="stat-meta">
-            由 shorten.corn323.com 提供
+          <p class="connection-meta">
+            {{ serviceDetail }}
           </p>
         </div>
       </div>
 
-      <div class="grid grid-main">
-        <section class="panel">
+      <ul class="status-line" aria-label="服務狀態">
+        <li>
+          <span class="status-label">本機服務</span>
+          <span class="status-value">{{ serviceLabel }}</span>
+        </li>
+        <li>
+          <span class="status-label">Cloudflare 公開連線</span>
+          <span class="status-value">{{ tunnelLabel }}</span>
+        </li>
+        <li>
+          <span class="status-label">短網址</span>
+          <span class="status-value">{{ shortUrlLabel }}</span>
+        </li>
+        <li class="status-devices">
+          {{ state.deviceCount }} 位觀眾在線
+        </li>
+      </ul>
+
+      <div class="grid grid-main settings-grid">
+        <section class="panel share-panel">
           <div class="panel-head">
-            <div>
-              <h3 class="panel-title">
-                觀眾連線
-              </h3>
-              <p class="panel-hint">
-                Cloudflare Quick Tunnel
-              </p>
-            </div>
+            <h2 class="panel-title">
+              觀眾連線
+            </h2>
+            <span class="panel-hint">Cloudflare Quick Tunnel</span>
           </div>
 
           <QrPanel
@@ -279,71 +271,268 @@ watch(() => route.hash, () => {
             :resolve-url="getJoinUrl"
             @restart="restartTunnel"
             @settings="startTunnel"
-            @generate-short="generateShortUrl"
+            @generate-short="generateShortUrl(shortUrl.status === 'ready')"
           />
         </section>
 
-        <div class="stack">
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h3 class="panel-title">
-                  開始直播
-                </h3>
-                <p class="panel-hint">
-                  三個步驟就能開始互動
-                </p>
-              </div>
-            </div>
-            <ol class="obs-list">
-              <li class="obs-step">
-                <div class="obs-step-body">
-                  <p>按下「啟動服務」，等待公開連線建立。</p>
-                </div>
-              </li>
-              <li class="obs-step">
-                <div class="obs-step-body">
-                  <p>複製網址或請觀眾掃描 QR Code 加入。</p>
-                </div>
-              </li>
-              <li class="obs-step">
-                <div class="obs-step-body">
-                  <p>在 OBS 加入瀏覽器來源，顯示互動畫面。</p>
-                </div>
-              </li>
-            </ol>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h3 class="panel-title">
-                  分享小提醒
-                </h3>
-              </div>
-            </div>
-            <ul class="bullet-list">
-              <li>公開網址是臨時的，重新建立連線後會改變，請重新分享。</li>
-              <li>短網址只在目前服務期間有效，停止服務後會失效。</li>
-              <li>短網址服務暫時無法使用時，原始連結仍可正常加入互動。</li>
-            </ul>
-          </section>
-        </div>
+        <ObsGuide />
       </div>
     </section>
 
-    <section id="obs" class="workspace-section" aria-labelledby="obs-heading">
-      <div class="section-head">
-        <div>
-          <h2 id="obs-heading" class="section-heading">
-            OBS 設定
-          </h2>
-          <p class="section-lead">
-            把透明的互動畫面加進直播。
+    <div class="tips-dock">
+      <button
+        ref="tipsButton"
+        class="tips-button"
+        type="button"
+        aria-label="分享小提醒"
+        :aria-expanded="tipsOpen"
+        aria-controls="share-tips"
+        @click="toggleTips"
+      >
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.6" />
+          <path d="M9.7 9.6a2.4 2.4 0 0 1 4.7.6c0 1.5-2.4 1.9-2.4 3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          <path d="M12 16.6v.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+        </svg>
+      </button>
+
+      <div
+        v-if="tipsOpen"
+        id="share-tips"
+        ref="tipsPanel"
+        class="tips-popover"
+        role="dialog"
+        aria-label="分享小提醒"
+      >
+        <div class="tips-head">
+          <p class="tips-title">
+            分享小提醒
           </p>
+          <button class="tips-close" type="button" aria-label="關閉分享小提醒" @click="closeTips">
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
+        <ul>
+          <li>公開網址是臨時的，重新建立連線後會改變，請重新分享。</li>
+          <li>短網址只在目前服務期間有效，停止服務後會失效。</li>
+          <li>短網址服務暫時無法使用時，原始連結仍可正常加入互動。</li>
+        </ul>
       </div>
-      <ObsGuide />
-    </section>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.settings-page {
+  gap: 14px;
+  padding-top: 18px;
+  padding-bottom: 22px;
+}
+
+.settings-head {
+  align-items: center;
+}
+
+.settings-head .page-title {
+  font-size: 22px;
+}
+
+.settings-head .page-subtitle {
+  margin-top: 3px;
+  font-size: 12.5px;
+}
+
+.connection-section {
+  gap: 10px;
+}
+
+.connection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.connection-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  order: -1;
+}
+
+.connection-info {
+  min-width: 0;
+  text-align: right;
+}
+
+.connection-value {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.connection-meta {
+  overflow: hidden;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+  list-style: none;
+}
+
+.status-line li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.status-label {
+  color: var(--muted);
+}
+
+.status-value {
+  color: var(--text-soft);
+  font-weight: 650;
+}
+
+.status-devices {
+  margin-left: auto;
+}
+
+.settings-grid {
+  gap: 12px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+}
+
+.share-panel {
+  padding: 16px;
+}
+
+.share-panel .panel-head {
+  margin-bottom: 12px;
+}
+
+.share-panel .panel-title {
+  font-size: 14px;
+}
+
+.tips-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 14px;
+  z-index: 40;
+}
+
+.tips-button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.tips-button:hover,
+.tips-button[aria-expanded="true"] {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.tips-button svg {
+  width: 17px;
+  height: 17px;
+}
+
+.tips-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(320px, calc(100vw - 36px));
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--dialog);
+  box-shadow: var(--shadow-md);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.tips-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.tips-title {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.tips-close {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.tips-close:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.tips-close svg {
+  width: 11px;
+  height: 11px;
+}
+
+.tips-popover ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding-left: 16px;
+}
+
+@media (max-width: 900px) {
+  .connection-bar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .connection-info {
+    text-align: left;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

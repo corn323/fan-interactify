@@ -177,14 +177,6 @@ async function copy(key: string, value: string | null | undefined): Promise<void
             {{ copied === 'original' ? '已複製原始網址' : '複製原始網址' }}
           </button>
         </div>
-        <p v-if="shortReady" class="share-note">
-          短網址僅在本次服務期間有效，重新建立公開連線後需要重新產生。
-        </p>
-        <div class="qr-actions">
-          <button class="btn sm ghost" type="button" @click="emit('restart')">
-            重新產生公開連線
-          </button>
-        </div>
       </template>
 
       <template v-else>

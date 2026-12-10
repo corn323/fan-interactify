@@ -73,7 +73,7 @@ export function registerIpcHandlers(context: IpcContext): () => void {
   handle(IPC_CHANNELS.getQrCode, () => context.appService.getQrCode())
   handle(IPC_CHANNELS.getJoinUrl, () => context.appService.getJoinUrl())
   handle(IPC_CHANNELS.getShortUrl, () => context.appService.getShortUrlState())
-  handle(IPC_CHANNELS.generateShortUrl, () => context.appService.generateShortUrl())
+  handle(IPC_CHANNELS.generateShortUrl, (_event, force) => context.appService.generateShortUrl(force === true))
   handle(IPC_CHANNELS.serviceStart, () => context.appService.startService())
   handle(IPC_CHANNELS.serviceStop, () => context.appService.stopService())
   handle(IPC_CHANNELS.tunnelStart, () => context.appService.startTunnel())

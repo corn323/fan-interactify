@@ -200,12 +200,12 @@ export class ShortUrlManager {
     this.state = { ...IDLE_SHORT_URL }
   }
 
-  async ensure(target: string | null): Promise<ShortUrlState> {
+  async ensure(target: string | null, options: { force?: boolean } = {}): Promise<ShortUrlState> {
     if (!target) {
       this.reset()
       return this.getState()
     }
-    if (this.state.status === 'ready' && this.state.target === target && this.state.url) {
+    if (!options.force && this.state.status === 'ready' && this.state.target === target && this.state.url) {
       return this.getState()
     }
     if (this.pending && this.pendingTarget === target) {

@@ -8,7 +8,7 @@ const executablePath = process.env.FAN_INTERACTIFY_PACKAGED_EXE
 
 test.skip(!executablePath, 'set FAN_INTERACTIFY_PACKAGED_EXE to test a packaged build')
 
-test('packaged build renders through the app protocol', async () => {
+test('packaged build opens the home page and renders through the app protocol', async () => {
   test.setTimeout(120_000)
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fan-interactify-packaged-'))
   const app = await electron.launch({
@@ -25,10 +25,15 @@ test('packaged build renders through the app protocol', async () => {
   try {
     const window = await app.firstWindow()
     await expect(window).toHaveTitle(/Fan-Interactify/)
-    await expect.poll(() => window.url()).toMatch(/\/settings$/)
-    await expect(window.locator('.page-title')).toHaveText('設定')
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/')
+    await expect(window.locator('.home-title')).toHaveText('讓觀眾的應援，即時出現在直播畫面')
     await expect(window.locator('.sidebar')).toHaveCount(0)
     await expect(window.locator('.titlebar-nav')).toBeVisible()
+    await expect(window.locator('footer#developer')).toContainText('玉米（corn323）')
+
+    await window.getByRole('link', { name: '設定' }).click()
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/settings')
+    await expect(window.locator('.page-title')).toHaveText('設定')
     await expect(window.locator('#obs')).toBeVisible()
     await expect(window.locator('.connection-value')).toHaveText('互動服務未啟動')
     await window.getByRole('button', { name: '啟動服務' }).click()

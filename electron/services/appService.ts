@@ -227,9 +227,9 @@ export class AppService extends EventEmitter {
     return this.getState()
   }
 
-  async generateShortUrl(): Promise<ShortUrlState> {
+  async generateShortUrl(force = false): Promise<ShortUrlState> {
     const target = this.options.localServer.getJoinUrl()
-    const state = await this.options.shortUrl.ensure(target)
+    const state = await this.options.shortUrl.ensure(target, { force })
     this.emitState()
     return state
   }

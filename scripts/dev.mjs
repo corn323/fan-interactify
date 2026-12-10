@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const HOST = '127.0.0.1'
 const PORT = Number(process.env.FAN_INTERACTIFY_DEV_PORT ?? 3000)
 const RENDERER_URL = `http://${HOST}:${PORT}`
-const INITIAL_ROUTE = '/settings'
+const INITIAL_ROUTE = '/'
 const ELECTRON_START_URL = `${RENDERER_URL}${INITIAL_ROUTE}`
 
 let nuxt = null

@@ -149,6 +149,16 @@ describe('shortUrlManager', () => {
     })
   })
 
+  it('regenerates a short URL when forced', async () => {
+    const create = vi.fn(async () => ({ id: 'Abc12345', shortUrl: SHORT }))
+    const manager = new ShortUrlManager({ create })
+
+    await manager.ensure(TARGET)
+    await manager.ensure(TARGET, { force: true })
+
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
   it('deduplicates concurrent requests for the same target', async () => {
     let resolveCreate: ((value: { id: string, shortUrl: string }) => void) | undefined
     const create = vi.fn(() => new Promise<{ id: string, shortUrl: string }>((resolve) => {

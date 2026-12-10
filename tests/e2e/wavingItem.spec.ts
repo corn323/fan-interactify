@@ -67,6 +67,23 @@ async function stubImageDialog(app: ElectronApplication, filePath: string): Prom
   }, filePath)
 }
 
+async function setWindowSize(app: ElectronApplication, width: number, height: number): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, size) => {
+    BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height)
+  }, { width, height })
+}
+
+async function groupCenterOffset(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const content = document.querySelector('.app-content')?.getBoundingClientRect()
+    const group = document.querySelector('.waving-group')?.getBoundingClientRect()
+    if (!content || !group) {
+      return 999
+    }
+    return Math.abs((group.top + group.bottom) / 2 - (content.top + content.bottom) / 2)
+  })
+}
+
 test('imports PNG and WebP waving items, rejects invalid files, and persists the choice', async () => {
   test.setTimeout(180_000)
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fan-interactify-e2e-waving-'))
@@ -92,15 +109,41 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
   const pages: Page[] = []
   try {
     const window = await app.firstWindow()
-    await expect.poll(() => window.url()).toMatch(/\/settings$/)
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/')
+    await window.getByRole('link', { name: '設定' }).click()
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/settings')
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
 
     await window.getByRole('link', { name: '螢光棒自訂' }).click()
-    await expect.poll(() => window.url()).toMatch(/\/waving-items$/)
+    await expect.poll(() => new URL(window.url()).pathname).toBe('/waving-items')
     await expect(window.getByRole('button', { name: '愛心應援棒' })).toHaveCount(0)
     await expect(window.getByRole('button', { name: '星星魔法棒' })).toHaveCount(0)
     await expect(window.getByRole('button', { name: '應援扇' })).toHaveCount(0)
+
+    await expect.poll(() => groupCenterOffset(window), { timeout: 10_000 }).toBeLessThanOrEqual(10)
+
+    await setWindowSize(app, 960, 640)
+    const compactLayout = await window.evaluate(() => {
+      const content = document.querySelector('.app-content')
+      const group = document.querySelector('.waving-group')?.getBoundingClientRect()
+      if (!content || !group) {
+        return { overflow: -1, groupTop: -1, contentTop: -1 }
+      }
+      return {
+        overflow: content.scrollHeight - content.clientHeight,
+        groupTop: group.top,
+        contentTop: content.getBoundingClientRect().top,
+      }
+    })
+    expect(compactLayout.groupTop).toBeGreaterThanOrEqual(compactLayout.contentTop)
+    if (compactLayout.overflow <= 1) {
+      await expect.poll(() => groupCenterOffset(window)).toBeLessThanOrEqual(10)
+    }
+    else {
+      expect(compactLayout.overflow).toBeGreaterThan(0)
+    }
+    await setWindowSize(app, 1120, 760)
 
     const session = await devSession()
     const obsPage = await openWindow(app, 'http://127.0.0.1:3001/interactionPage')

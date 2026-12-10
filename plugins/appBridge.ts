@@ -209,13 +209,13 @@ async function getShortUrl(): Promise<ShortUrlState> {
   }
 }
 
-async function generateShortUrl(): Promise<void> {
+async function generateShortUrl(force = false): Promise<void> {
   const bridge = getBridge()
   if (!bridge) {
     return
   }
   await runAction(async () => {
-    const next = await bridge.generateShortUrl()
+    const next = await bridge.generateShortUrl(force)
     state.value = { ...state.value, shortUrl: next }
     if (next.status === 'ready') {
       await refreshQr()
