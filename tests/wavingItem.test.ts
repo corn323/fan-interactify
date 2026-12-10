@@ -109,16 +109,13 @@ describe('wavingItemStore', () => {
     })
   })
 
-  it('renders built-in SVG presets with the chosen colour', () => {
-    const { store, set } = createStore({ ...DEFAULT_WAVING_ITEM, preset: 'heart', color: '#c58e9d' })
-    const asset = store.readCurrentAsset()
-    expect(asset.contentType).toBe('image/svg+xml')
-    const svg = asset.data.toString('utf8')
-    expect(svg).toContain('#c58e9d')
-    expect(svg).not.toContain('{{color}}')
+  it('serves the classic light stick for legacy presets and missing custom ids', () => {
+    const legacy = createStore({ ...DEFAULT_WAVING_ITEM, preset: 'heart' as never })
+    const legacyAsset = legacy.store.readCurrentAsset()
+    expect(legacyAsset.contentType).toBe('image/png')
 
-    set({ ...DEFAULT_WAVING_ITEM, preset: 'star' })
-    expect(store.readCurrentAsset().contentType).toBe('image/svg+xml')
+    const missingId = createStore({ ...DEFAULT_WAVING_ITEM, preset: 'custom', customAssetId: null })
+    expect(missingId.store.readCurrentAsset().contentType).toBe('image/png')
   })
 
   it('stores imported custom images under a generated name', () => {

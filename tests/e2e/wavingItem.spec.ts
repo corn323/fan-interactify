@@ -92,8 +92,15 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
   const pages: Page[] = []
   try {
     const window = await app.firstWindow()
+    await expect.poll(() => window.url()).toMatch(/\/settings$/)
     await window.getByRole('button', { name: '啟動服務' }).click()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
+
+    await window.getByRole('link', { name: '螢光棒自訂' }).click()
+    await expect.poll(() => window.url()).toMatch(/\/waving-items$/)
+    await expect(window.getByRole('button', { name: '愛心應援棒' })).toHaveCount(0)
+    await expect(window.getByRole('button', { name: '星星魔法棒' })).toHaveCount(0)
+    await expect(window.getByRole('button', { name: '應援扇' })).toHaveCount(0)
 
     const session = await devSession()
     const obsPage = await openWindow(app, 'http://127.0.0.1:3001/interactionPage')
@@ -103,7 +110,7 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
 
     await stubImageDialog(app, pngPath)
     await window.getByRole('button', { name: '匯入自訂圖片（PNG / WebP）' }).click()
-    await expect(window.getByRole('button', { name: '自訂圖片' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(window.getByRole('button', { name: '自訂圖片', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(window.locator('.preview-stick')).toHaveAttribute('src', /^data:image\/png;base64,/)
 
     const pngAsset = await fetch('http://127.0.0.1:3001/assets/waving-item')
@@ -144,9 +151,11 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
     await expect(window.locator('.preview-stick')).toHaveAttribute('src', /^data:image\/webp;base64,/)
 
     await window.reload()
-    await expect(window.getByRole('button', { name: '自訂圖片' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(window.getByRole('button', { name: '自訂圖片', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(window.locator('.preview-stick')).toHaveAttribute('src', /^data:image\/webp;base64,/)
 
+    await window.getByRole('link', { name: '設定' }).click()
+    await expect.poll(() => window.url()).toMatch(/\/settings$/)
     await window.getByRole('button', { name: '停止服務' }).click()
     await expect(window.locator('.connection-value')).toHaveText('互動服務未啟動')
     await window.getByRole('button', { name: '啟動服務' }).click()
@@ -172,8 +181,10 @@ test('imports PNG and WebP waving items, rejects invalid files, and persists the
         }
       })
       await expect.poll(() => presets[0], { timeout: 10_000 }).toBe('custom')
-      await window.getByRole('button', { name: '星星魔法棒' }).click()
-      await expect.poll(() => presets.at(-1), { timeout: 10_000 }).toBe('star')
+      await window.getByRole('link', { name: '螢光棒自訂' }).click()
+      await expect(window.getByRole('button', { name: '經典螢光棒' })).toBeVisible()
+      await window.getByRole('button', { name: '經典螢光棒' }).click()
+      await expect.poll(() => presets.at(-1), { timeout: 10_000 }).toBe('classic')
     }
     finally {
       socket.close()

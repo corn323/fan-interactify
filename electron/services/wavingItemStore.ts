@@ -1,6 +1,6 @@
+import type { Buffer } from 'node:buffer'
 import type { RendererWavingItemAsset, WavingItemPreset, WavingItemSettings } from '../../types/settings'
 import type { WavingItemImageType } from './imageValidation'
-import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,19 +18,12 @@ export interface DisplaySnapshot {
 export interface WavingItemAsset {
   file: string
   contentType: string
-  kind: 'svg' | 'image'
 }
 
 export interface WavingItemStoreOptions {
   publicDir: string
   assetsDir: string
   getSettings: () => WavingItemSettings
-}
-
-const BUILTIN_SVGS: Record<Exclude<WavingItemPreset, 'classic' | 'custom'>, string> = {
-  heart: 'heart.svg',
-  star: 'star.svg',
-  fan: 'fan.svg',
 }
 
 const CUSTOM_ASSET_PATTERN = /^[a-f0-9]{16,64}\.(?:png|webp)$/
@@ -42,11 +35,9 @@ const CONTENT_TYPES: Record<WavingItemImageType, string> = {
 export class WavingItemStore {
   private version = 1
   private readonly listeners = new Set<(snapshot: DisplaySnapshot) => void>()
-  private readonly builtinDir: string
   private readonly classicFile: string
 
   constructor(private readonly options: WavingItemStoreOptions) {
-    this.builtinDir = path.join(options.publicDir, 'waving-items')
     this.classicFile = path.join(options.publicDir, 'lightStick.png')
   }
 
@@ -84,46 +75,24 @@ export class WavingItemStore {
 
   resolveCurrent(): WavingItemAsset {
     const settings = this.options.getSettings()
-    if (settings.preset === 'custom') {
-      const custom = settings.customAssetId
-        ? this.customAsset(settings.customAssetId)
-        : null
-      return custom ?? this.classicAsset()
-    }
-    if (settings.preset === 'classic') {
-      return this.classicAsset()
-    }
-    const file = BUILTIN_SVGS[settings.preset]
-    const svg = path.join(this.builtinDir, file)
-    if (fs.existsSync(svg)) {
-      return { file: svg, contentType: 'image/svg+xml', kind: 'svg' }
+    if (settings.preset === 'custom' && settings.customAssetId) {
+      return this.customAsset(settings.customAssetId) ?? this.classicAsset()
     }
     return this.classicAsset()
   }
 
   readCurrentAsset(): { data: Buffer, contentType: string } {
     const asset = this.resolveCurrent()
-    const raw = fs.readFileSync(asset.file)
-    if (asset.kind === 'svg') {
-      const color = this.options.getSettings().color
-      return {
-        data: Buffer.from(raw.toString('utf8').replaceAll('{{color}}', color), 'utf8'),
-        contentType: asset.contentType,
-      }
+    return {
+      data: fs.readFileSync(asset.file),
+      contentType: asset.contentType,
     }
-    return { data: raw, contentType: asset.contentType }
   }
 
   readRendererAsset(): RendererWavingItemAsset | null {
     try {
       const asset = this.resolveCurrent()
       const raw = fs.readFileSync(asset.file)
-      if (asset.kind === 'svg') {
-        return {
-          kind: 'svg',
-          svg: raw.toString('utf8'),
-        }
-      }
       return {
         kind: 'image',
         dataUrl: `data:${asset.contentType};base64,${raw.toString('base64')}`,
@@ -167,7 +136,7 @@ export class WavingItemStore {
   }
 
   private classicAsset(): WavingItemAsset {
-    return { file: this.classicFile, contentType: 'image/png', kind: 'image' }
+    return { file: this.classicFile, contentType: 'image/png' }
   }
 
   private customAsset(id: string): WavingItemAsset | null {
@@ -192,7 +161,6 @@ export class WavingItemStore {
     return {
       file,
       contentType: CONTENT_TYPES[extension],
-      kind: 'image',
     }
   }
 }

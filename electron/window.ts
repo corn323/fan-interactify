@@ -9,6 +9,14 @@ export interface MainWindowOptions {
   icon?: string
 }
 
+export const INITIAL_ROUTE = '/settings'
+
+export function resolveInitialUrl(devServerUrl: string | null): string {
+  return devServerUrl
+    ? new URL(INITIAL_ROUTE, devServerUrl).toString()
+    : `app://fan-interactify${INITIAL_ROUTE}`
+}
+
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const win = new BrowserWindow({
     width: 1180,
@@ -83,10 +91,14 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   })
 
   if (options.devServerUrl) {
-    void win.loadURL(options.devServerUrl)
+    const initialUrl = resolveInitialUrl(options.devServerUrl)
+    console.info(`[window] Loading initial route: ${initialUrl}`)
+    void win.loadURL(initialUrl)
   }
   else {
-    void win.loadURL('app://fan-interactify/')
+    const initialUrl = resolveInitialUrl(null)
+    console.info(`[window] Loading initial route: ${initialUrl}`)
+    void win.loadURL(initialUrl)
   }
 
   return win

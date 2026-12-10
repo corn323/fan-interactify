@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { useAppBridge } from '~/plugins/appBridge'
 
+const route = useRoute()
 const { themeIsDark, maximized, busy, toggleTheme } = useAppBridge()
+
+const tabs = [
+  { path: '/', label: '首頁' },
+  { path: '/settings', label: '設定' },
+  { path: '/waving-items', label: '螢光棒自訂' },
+] as const
+
+function isActive(path: string): boolean {
+  return route.path === path
+}
 
 function minimize(): void {
   window.bridge?.window.minimize()
@@ -29,6 +40,19 @@ function close(): void {
       </svg>
       <span class="brand-name">Fan-Interactify</span>
     </div>
+
+    <nav class="titlebar-nav" aria-label="主要頁面">
+      <NuxtLink
+        v-for="tab in tabs"
+        :key="tab.path"
+        :to="tab.path"
+        class="nav-tab"
+        :class="{ active: isActive(tab.path) }"
+        :aria-current="isActive(tab.path) ? 'page' : undefined"
+      >
+        {{ tab.label }}
+      </NuxtLink>
+    </nav>
 
     <div class="titlebar-drag" @dblclick="toggleMaximize" />
 
@@ -108,6 +132,42 @@ function close(): void {
   font-size: 13px;
   font-weight: 700;
   letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.titlebar-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  padding-left: 16px;
+  -webkit-app-region: no-drag;
+}
+
+.nav-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.nav-tab:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.nav-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .titlebar-drag {
@@ -174,5 +234,20 @@ function close(): void {
 .window-button svg {
   width: 12px;
   height: 12px;
+}
+
+@media (max-width: 820px) {
+  .brand-name {
+    display: none;
+  }
+
+  .titlebar-nav {
+    padding-left: 8px;
+  }
+
+  .nav-tab {
+    padding: 0 8px;
+    font-size: 12px;
+  }
 }
 </style>

@@ -11,6 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const HOST = '127.0.0.1'
 const PORT = Number(process.env.FAN_INTERACTIFY_DEV_PORT ?? 3000)
 const RENDERER_URL = `http://${HOST}:${PORT}`
+const INITIAL_ROUTE = '/settings'
+const ELECTRON_START_URL = `${RENDERER_URL}${INITIAL_ROUTE}`
 
 let nuxt = null
 let electron = null
@@ -180,6 +182,7 @@ catch (error) {
 log(`Electron binary: ${electronPath}`)
 log(`Electron main entry: ${mainEntry}`)
 log(`Renderer dev URL: ${RENDERER_URL}`)
+log(`Electron startup route: ${ELECTRON_START_URL}`)
 
 const nuxtBin = path.join(root, 'node_modules', 'nuxt', 'bin', 'nuxt.mjs')
 nuxt = spawn(process.execPath, [

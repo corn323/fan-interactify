@@ -1,9 +1,8 @@
-const TARGETS: Record<string, string> = {
-  '/settings': '/',
-  '/obs': '/#obs',
-  '/preferences': '/#appearance',
-  '/data': '/#about',
-  '/about': '/#about',
+const TARGETS: Record<string, { path: string, hash?: string }> = {
+  '/obs': { path: '/settings', hash: '#obs' },
+  '/preferences': { path: '/waving-items' },
+  '/data': { path: '/settings' },
+  '/about': { path: '/', hash: '#developer' },
 }
 
 export default defineNuxtRouteMiddleware((to) => {

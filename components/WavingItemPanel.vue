@@ -17,9 +17,6 @@ const importError = ref<string | null>(null)
 
 const presets: ReadonlyArray<{ id: WavingItemPreset, label: string }> = [
   { id: 'classic', label: '經典螢光棒' },
-  { id: 'heart', label: '愛心應援棒' },
-  { id: 'star', label: '星星魔法棒' },
-  { id: 'fan', label: '應援扇' },
   { id: 'custom', label: '自訂圖片' },
 ]
 
@@ -34,16 +31,7 @@ const swatches = [
 const hasCustomAsset = computed(() => Boolean(draft.value.customAssetId))
 const usingCustomImage = computed(() => draft.value.preset === 'custom' && hasCustomAsset.value)
 
-const previewSrc = computed(() => {
-  const current = asset.value
-  if (!current) {
-    return null
-  }
-  if (current.kind === 'image') {
-    return current.dataUrl
-  }
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(current.svg.replaceAll('{{color}}', draft.value.color))}`
-})
+const previewSrc = computed(() => asset.value?.dataUrl ?? null)
 
 const previewStyle = computed(() => ({
   '--preview-swing': `${(12 * draft.value.swingAmplitude).toFixed(1)}deg`,
@@ -164,17 +152,6 @@ onMounted(() => {
               <path d="M11 22h2M12 18v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
               <path d="M12 2v14" stroke="currentColor" stroke-width="4.4" stroke-linecap="round" opacity=".25" />
               <path d="M12 2v14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-            </svg>
-            <svg v-else-if="item.id === 'heart'" class="preset-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 20.3 4.9 13.4A4.7 4.7 0 0 1 12 7a4.7 4.7 0 0 1 7.1 6.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
-            </svg>
-            <svg v-else-if="item.id === 'star'" class="preset-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="m12 3.6 2.5 5.4 5.9.7-4.4 4 1.2 5.8L12 16.6l-5.2 2.9 1.2-5.8-4.4-4 5.9-.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-            </svg>
-            <svg v-else-if="item.id === 'fan'" class="preset-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="10" r="6.6" stroke="currentColor" stroke-width="1.6" />
-              <path d="M12 3.4v13.2M5.4 10h13.2M7.3 5.3l9.4 9.4M16.7 5.3l-9.4 9.4" stroke="currentColor" stroke-width="1" opacity=".55" />
-              <path d="M12 16.6V22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
             </svg>
             <svg v-else class="preset-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
@@ -405,7 +382,7 @@ onMounted(() => {
 
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 12px;
 }
@@ -523,12 +500,6 @@ onMounted(() => {
 
   .preview-stage {
     min-height: 230px;
-  }
-}
-
-@media (max-width: 560px) {
-  .preset-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

@@ -274,15 +274,15 @@ describe('appService lifecycle', () => {
 
     await service.saveSettings({
       wavingItem: {
-        preset: 'heart',
+        preset: 'classic',
         color: '#c58e9d',
         size: 1.2,
         swingAmplitude: 1,
         customAssetId: null,
       },
     })
-    expect(seen).toEqual(['heart'])
-    expect(wavingItems.snapshot().preset).toBe('heart')
+    expect(seen).toEqual(['classic'])
+    expect(wavingItems.snapshot().color).toBe('#c58e9d')
   })
 
   it('does not call the short URL API twice for the same URL', async () => {

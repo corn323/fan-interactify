@@ -1,6 +1,6 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
 
-export type WavingItemPreset = 'classic' | 'heart' | 'star' | 'fan' | 'custom'
+export type WavingItemPreset = 'classic' | 'custom'
 
 export interface WavingItemSettings {
   preset: WavingItemPreset
@@ -20,9 +20,10 @@ export interface SettingsPatch {
   wavingItem?: WavingItemSettings
 }
 
-export type RendererWavingItemAsset
-  = | { kind: 'svg', svg: string }
-    | { kind: 'image', dataUrl: string }
+export interface RendererWavingItemAsset {
+  kind: 'image'
+  dataUrl: string
+}
 
 export interface PublicSettings extends AppSettings {}
 

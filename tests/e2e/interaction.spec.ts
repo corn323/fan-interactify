@@ -111,16 +111,28 @@ test('device orientation flows through the public WebSocket into LiveState and O
       return document.querySelector('#stage .device img')?.getAttribute('style') ?? ''
     }), { timeout: 15_000 }).toContain('rotate(18deg)')
 
-    await window.getByRole('button', { name: '愛心應援棒' }).click()
+    await window.getByRole('link', { name: '螢光棒自訂' }).click()
+    await expect.poll(() => window.url()).toMatch(/\/waving-items$/)
+    await window.locator('input[type="color"]').evaluate((element) => {
+      const input = element as HTMLInputElement
+      input.value = '#c58e9d'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await expect.poll(async () => {
+      const response = await fetch('http://127.0.0.1:3002/api/display-settings')
+      const display = await response.json() as { color: string }
+      return display.color
+    }, { timeout: 15_000 }).toBe('#c58e9d')
     await expect.poll(async () => obsPage.evaluate(() => {
-      return document.querySelector('#stage .device img')?.getAttribute('src') ?? ''
-    }), { timeout: 15_000 }).toContain('/assets/waving-item')
+      return document.documentElement.style.getPropertyValue('--stick-color')
+    }), { timeout: 15_000 }).toBe('#c58e9d')
     await expect.poll(async () => audienceOne.evaluate(() => {
-      return document.querySelector('#stick')?.getAttribute('src') ?? ''
-    }), { timeout: 15_000 }).toContain('/assets/waving-item')
+      return document.querySelector('#stick')?.getAttribute('style') ?? ''
+    }), { timeout: 15_000 }).toContain('--stick-color: #c58e9d')
+
     const syncedAsset = await fetch('http://127.0.0.1:3002/assets/waving-item')
-    expect(syncedAsset.headers.get('content-type')).toContain('image/svg+xml')
-    expect(await syncedAsset.text()).toContain('#7dd3fc')
+    expect(syncedAsset.headers.get('content-type')).toContain('image/png')
 
     await tilt(audienceOne, -40)
     await expect.poll(async () => (await state()).devices[0]?.rotation, { timeout: 15_000 }).toBe(-1)

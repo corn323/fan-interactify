@@ -31,6 +31,8 @@ import { hideWindowToTray, showWindowFromTray } from './windowVisibility'
 
 const PUBLIC_PORT = 3001
 const LOCAL_PORT = 3002
+const MIN_WINDOW_WIDTH = 1080
+const MIN_WINDOW_HEIGHT = 870
 
 const userDataOverride = process.env.FAN_INTERACTIFY_USER_DATA_DIR
 if (userDataOverride) {
@@ -80,11 +82,11 @@ function iconPath(): string | undefined {
 function trayIcon(): NativeImage | null {
   const candidates = app.isPackaged
     ? [
-        path.join(process.resourcesPath, 'icon.png'),
-      ]
+      path.join(process.resourcesPath, 'icon.png'),
+    ]
     : [
-        path.join(app.getAppPath(), 'assets', 'icon.png'),
-      ]
+      path.join(app.getAppPath(), 'assets', 'icon.png'),
+    ]
   const file = candidates.find(candidate => fs.existsSync(candidate))
   if (!file) {
     return null
@@ -150,8 +152,20 @@ function applyRendererCsp(): void {
   })
 }
 
+function ensureMinimumWindowSize(win: BrowserWindow): void {
+  win.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+  const [currentWidth, currentHeight] = win.getSize()
+  if (typeof currentWidth !== 'number' || typeof currentHeight !== 'number') return;
+  const targetWidth = Math.max(MIN_WINDOW_WIDTH, currentWidth)
+  const targetHeight = Math.max(MIN_WINDOW_HEIGHT, currentHeight)
+  if (targetWidth !== currentWidth || targetHeight !== currentHeight) {
+    win.setSize(targetWidth, targetHeight)
+  }
+}
+
 function openMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    ensureMinimumWindowSize(mainWindow)
     return mainWindow
   }
   const win = createMainWindow({
@@ -160,6 +174,7 @@ function openMainWindow(): BrowserWindow {
     devServerUrl,
     icon: iconPath(),
   })
+  ensureMinimumWindowSize(win)
   mainWindow = win
   win.on('maximize', () => broadcast(IPC_CHANNELS.maximizedEvent, true))
   win.on('unmaximize', () => broadcast(IPC_CHANNELS.maximizedEvent, false))
@@ -183,6 +198,7 @@ function openMainWindow(): BrowserWindow {
 
 function showMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    ensureMinimumWindowSize(mainWindow)
     showWindowFromTray(mainWindow)
     return
   }
@@ -253,7 +269,9 @@ async function bootstrap(): Promise<void> {
     logger.warn('舊版裝置資料匯入失敗', failure)
   }
 
-  const settings = new SettingsStore(database)
+  const settings = new SettingsStore(database, {
+    customAssetExists: id => fs.existsSync(path.join(wavingItemsDir(), id)),
+  })
   await settings.initialize()
   nativeTheme.themeSource = settings.get().theme
 
