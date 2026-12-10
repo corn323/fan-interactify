@@ -18,6 +18,7 @@ import {
   legacyDatabaseCandidates,
   preloadFile,
   rendererDir,
+  simulatorDir,
   userDatabaseFile,
 } from './paths'
 import { createAppService } from './services/appService'
@@ -178,6 +179,9 @@ async function bootstrap(): Promise<void> {
   for (const imported of database.legacyImports()) {
     logger.info('已匯入舊版裝置資料', imported)
   }
+  for (const failure of database.legacyImportErrors()) {
+    logger.warn('舊版裝置資料匯入失敗', failure)
+  }
 
   const settings = new SettingsStore(database, createSecretCodec())
   await settings.initialize()
@@ -192,6 +196,9 @@ async function bootstrap(): Promise<void> {
     localPort: LOCAL_PORT,
     audienceDir: audienceDir(),
     interactionDir: interactionPageDir(),
+    simulatorDir: simulatorDir(),
+    devMode: !app.isPackaged,
+    mockTunnel: process.env.NODE_ENV === 'test' && process.env.FAN_INTERACTIFY_MOCK_TUNNEL === '1',
     cloudflaredPath: cloudflaredBinary(),
     logger,
   })

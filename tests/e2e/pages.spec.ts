@@ -6,11 +6,34 @@ import process from 'node:process'
 import { _electron as electron, expect, test } from '@playwright/test'
 import WebSocket from 'ws'
 
+interface DevSession {
+  token: string
+  joinUrl: string
+  wsUrl: string
+}
+
 function waitForSocket(socket: WebSocket): Promise<void> {
   return new Promise((resolve, reject) => {
     socket.once('open', () => resolve())
     socket.once('error', reject)
   })
+}
+
+async function devSession(): Promise<DevSession> {
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch('http://127.0.0.1:3002/api/dev/session')
+      if (response.ok) {
+        return await response.json() as DevSession
+      }
+    }
+    catch {
+      // The service is still starting.
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw new Error('Dev session endpoint did not become ready')
 }
 
 async function capturePage(
@@ -40,7 +63,7 @@ async function capturePage(
   fs.writeFileSync(file, Buffer.from(base64, 'base64'))
 }
 
-test('serves audience and OBS pages and relays motion locally', async () => {
+test('serves audience and OBS pages and rejects unauthorized sockets', async () => {
   test.setTimeout(120_000)
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fan-interactify-e2e-pages-'))
   const app = await electron.launch({
@@ -49,6 +72,7 @@ test('serves audience and OBS pages and relays motion locally', async () => {
     env: {
       ...process.env,
       NODE_ENV: 'test',
+      FAN_INTERACTIFY_MOCK_TUNNEL: '1',
       FAN_INTERACTIFY_USER_DATA_DIR: userDataDir,
     },
   })
@@ -58,7 +82,32 @@ test('serves audience and OBS pages and relays motion locally', async () => {
     const window = await app.firstWindow()
     await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
 
-    socket = new WebSocket('ws://127.0.0.1:3001/ws')
+    const session = await devSession()
+    expect(session.joinUrl).toContain('?t=')
+
+    const simulator = await fetch('http://127.0.0.1:3002/simulator')
+    expect(await simulator.text()).toContain('/simulator/simulator.js')
+    const simulatorScript = await fetch('http://127.0.0.1:3002/simulator/simulator.js')
+    expect(simulatorScript.status).toBe(200)
+
+    await expect.poll(async () => {
+      return new Promise<number>((resolve, reject) => {
+        const unauthorized = new WebSocket('ws://127.0.0.1:3001/ws')
+        unauthorized.once('unexpected-response', (_request, response) => {
+          resolve(response.statusCode ?? 0)
+          response.destroy()
+        })
+        unauthorized.once('open', () => {
+          unauthorized.close()
+          reject(new Error('Unauthorized socket was accepted'))
+        })
+        unauthorized.once('error', () => {
+          // The 401 response is reported through unexpected-response.
+        })
+      })
+    }).toBe(401)
+
+    socket = new WebSocket(`${session.wsUrl}?t=${encodeURIComponent(session.token)}`)
     await waitForSocket(socket)
     socket.send(JSON.stringify({ type: 'motion', gamma: 44 }))
 
@@ -76,6 +125,9 @@ test('serves audience and OBS pages and relays motion locally', async () => {
 
     const publicState = await fetch('http://127.0.0.1:3001/api/state')
     expect(publicState.status).toBe(404)
+
+    const rotation = await fetch('http://127.0.0.1:3001/api/rotation', { method: 'POST' })
+    expect(rotation.status).toBe(404)
 
     await capturePage(app, 'http://127.0.0.1:3001/interactionPage', 'test-results/obs.png', 1280, 720)
     await capturePage(app, 'http://127.0.0.1:3001/', 'test-results/audience.png', 390, 844)

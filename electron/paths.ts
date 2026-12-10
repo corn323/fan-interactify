@@ -30,6 +30,10 @@ export function interactionPageDir(): string {
     : path.join(app.getAppPath(), 'liveStickInteractionPage')
 }
 
+export function simulatorDir(): string {
+  return path.join(app.getAppPath(), 'server', 'dev', 'simulator')
+}
+
 export function cloudflaredBinary(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, 'bin', cloudflaredName)

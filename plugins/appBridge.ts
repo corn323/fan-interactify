@@ -182,6 +182,19 @@ async function runAction(action: () => Promise<unknown>): Promise<void> {
   }
 }
 
+async function getJoinUrl(): Promise<string | null> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return null
+  }
+  try {
+    return await bridge.getJoinUrl()
+  }
+  catch {
+    return null
+  }
+}
+
 async function startService(): Promise<void> {
   const bridge = getBridge()
   if (!bridge) {
@@ -305,6 +318,7 @@ export function useAppBridge() {
     tunnelPending,
     publicUrl,
     refreshQr,
+    getJoinUrl,
     startService,
     stopService,
     startTunnel,

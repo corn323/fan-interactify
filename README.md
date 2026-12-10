@@ -65,18 +65,27 @@ npm run fetch:cloudflared
 npm run dev
 ```
 
-這個指令會先建置 Electron 主程序，再啟動 Nuxt 開發伺服器與 Electron。
+這個指令會建置 OBS 頁面、Electron 主程序與 preload，確認 cloudflared（缺少時僅停用公開通道），接著在 `127.0.0.1:3000` 啟動 Nuxt 並開啟 Electron。若 3000 連接埠已被占用，指令會直接顯示原因並結束。
+
+開發模式另外提供僅限 `npm run dev` 的感測器模擬器：
+
+```text
+http://127.0.0.1:3002/simulator
+```
+
+模擬器會自動取得本次執行階段的加入權杖，使用與觀眾手機相同的公開 WebSocket 協定，可拖動角度並觀察 OBS 畫面變化。此頁面不會包含在打包後的應用程式中。
 
 品質檢查：
 
 ```bash
 npm run lint
 npm run typecheck
+npx tsc -p tsconfig.electron.json
 npm test
 npm run test:e2e
 ```
 
-E2E 會啟動本機 Electron，首次執行前請先完成 `npm run build:renderer` 與 `npm run build:electron`。
+E2E 會啟動本機 Electron 並使用模擬通道，不需要網路或真實 Cloudflare 連線。首次執行前請先完成 `npm run build:interaction`、`npm run build:renderer` 與 `npm run build:electron`。打包版的煙霧測試需先執行 `npm run pack`，再設定 `FAN_INTERACTIFY_PACKAGED_EXE` 指向 `release/<version>/win-unpacked/Fan-Interactify.exe`。
 
 驗證真實的 Cloudflare Quick Tunnel：
 
@@ -94,7 +103,7 @@ npm run build
 
 ## CI 與發佈
 
-GitHub Actions 會在 push 到 `main` 或建立 Pull Request 時執行 lint、型別檢查、單元測試與建置。
+GitHub Actions 會在 push 到 `main` 或建立 Pull Request 時執行 lint、型別檢查、單元測試、建置、Electron E2E 與打包版煙霧測試，並保留測試 artifact。CI 使用模擬通道，不會建立真實的 Cloudflare 連線。
 
 發佈採手動觸發，不會在 push 時自動建立 Release。到 GitHub Actions 執行 `Release` workflow，輸入與 `package.json` 一致的版本號（例如 `1.1.0`）。流程會驗證版本、執行測試、建置 Windows 與 macOS 安裝檔，建立 `v<version>` tag 與 GitHub Release，並附上 SHA256 校驗碼。
 
@@ -113,8 +122,10 @@ components/                共用介面元件
 plugins/appBridge.ts       renderer 與 Electron 的狀態橋接
 electron/                  Electron 主程序、preload 與本機服務
 server/public/             觀眾手機頁面
+server/dev/simulator/      開發用感測器模擬器（不會打包）
 interactionPage/           OBS 畫面來源
 scripts/                   建置、開發與隧道驗證腳本
+tests/                     單元與 Electron E2E 測試
 types/                     共用型別
 ```
 
@@ -122,6 +133,7 @@ types/                     共用型別
 
 - 公開服務只綁定 `127.0.0.1:3001`，再經由 Cloudflare Quick Tunnel 對外。
 - 本機控制與 OBS 服務只綁定 `127.0.0.1:3002`，不會對外開放。
+- 觀眾必須透過帶有一次性加入權杖的 QR Code 或連結進入；權杖在服務啟動時產生、停止時失效，未帶權杖的連線會被拒絕。
 - 觀眾頁只送出方向角度與心跳，不收集個人資料。
 - 裝置狀態只保存在記憶體中，逾時會自動清除。
 - Ngrok Token 使用系統加密儲存；若系統不支援加密，Token 只保留在本次執行期間。
@@ -133,7 +145,8 @@ Cloudflare Quick Tunnel 是免費的臨時通道，不保證長期穩定或固�
 - 觀眾無法掃描：確認手機與電腦都有網路，並重新產生 QR Code。
 - 手機沒有反應：確認瀏覽器已允許「動作與方向」權限，且不是使用電腦開啟。
 - OBS 沒有畫面：重新整理瀏覽器來源，或確認 `http://localhost:3001/interactionPage` 可正常開啟。
-- 連接埠被占用：關閉占用 3001 或 3002 的程式後重新啟動。
+- 連接埠被占用：關閉占用 3000、3001 或 3002 的程式後重新啟動。
+- 開發時 Electron 沒有開啟：查看終端機的 `[dev]` 訊息；`npm run dev` 會在建置、連接埠檢查或 Electron 提前結束時顯示原因。
 - 公開連線失敗：檢查防火牆或防毒軟體是否阻擋 cloudflared。
 
 ## 致謝

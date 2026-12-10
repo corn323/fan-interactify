@@ -41,6 +41,7 @@ export interface BridgeApi {
   saveSettings: (patch: SettingsPatch) => Promise<PublicSettings>
   getVersion: () => Promise<AppVersionInfo>
   getQrCode: () => Promise<string | null>
+  getJoinUrl: () => Promise<string | null>
   service: {
     start: () => Promise<AppRuntimeState>
     stop: () => Promise<AppRuntimeState>
@@ -75,6 +76,7 @@ export const IPC_CHANNELS = {
   saveSettings: 'app:save-settings',
   getVersion: 'app:get-version',
   getQrCode: 'app:get-qr-code',
+  getJoinUrl: 'app:get-join-url',
   serviceStart: 'service:start',
   serviceStop: 'service:stop',
   tunnelStart: 'tunnel:start',

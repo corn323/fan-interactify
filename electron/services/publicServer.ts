@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express'
 import type { WebSocket } from 'ws'
 import type { LiveState } from './liveState'
+import type { SessionToken } from './sessionToken'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -9,8 +10,6 @@ import { WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
   applySecurityHeaders,
-  clientKey,
-  createRateLimiter,
   publicOriginAllowed,
 } from './httpUtils'
 
@@ -20,6 +19,7 @@ export interface PublicServerOptions {
   audienceDir: string
   interactionDir: string
   liveState: LiveState
+  sessionToken: SessionToken
   log: {
     info: (message: string, extra?: unknown) => void
     warn: (message: string, extra?: unknown) => void
@@ -57,11 +57,6 @@ const byeSchema = z.object({
 
 const messageSchema = z.discriminatedUnion('type', [motionSchema, heartbeatSchema, byeSchema])
 
-const rotationFallbackSchema = z.object({
-  deviceId: z.string().min(8).max(64).regex(/^[\w-]+$/),
-  gamma: z.number().min(-180).max(180),
-})
-
 const DEVICE_MESSAGE_WINDOW_MS = 5_000
 const DEVICE_MESSAGE_LIMIT = 60
 
@@ -83,17 +78,6 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
   const httpServer = http.createServer(app)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2048 })
   const clients = new Map<WebSocket, ClientMeta>()
-
-  const httpLimiter = createRateLimiter({
-    windowMs: 60_000,
-    max: 240,
-    key: clientKey,
-  })
-  const rotationLimiter = createRateLimiter({
-    windowMs: 60_000,
-    max: 120,
-    key: clientKey,
-  })
 
   app.use(applySecurityHeaders)
   app.use((_req, res, next) => {
@@ -119,30 +103,6 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     maxAge: '1h',
   }))
 
-  app.post(
-    '/api/rotation',
-    httpLimiter.middleware,
-    rotationLimiter.middleware,
-    express.json({ limit: '2kb' }),
-    (req, res) => {
-      const parsed = rotationFallbackSchema.safeParse(req.body)
-      if (!parsed.success) {
-        res.status(400).json({ error: 'invalid_payload' })
-        return
-      }
-      const { deviceId, gamma } = parsed.data
-      if (!options.liveState.snapshot().devices.some(device => device.id === deviceId)) {
-        const added = options.liveState.addDevice(deviceId)
-        if (!added) {
-          res.status(503).json({ error: 'device_limit_reached' })
-          return
-        }
-      }
-      options.liveState.update(deviceId, { gamma })
-      res.status(204).end()
-    },
-  )
-
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' })
   })
@@ -159,16 +119,22 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
   })
 
   httpServer.on('upgrade', (req, socket, head) => {
-    let pathname = '/'
+    let url: URL
     try {
-      pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+      url = new URL(req.url ?? '/', 'http://localhost')
     }
     catch {
       socket.destroy()
       return
     }
-    if (pathname !== '/ws' || !publicOriginAllowed(req.headers.origin)) {
+    if (url.pathname !== '/ws' || !publicOriginAllowed(req.headers.origin)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    if (!options.sessionToken.isValid(url.searchParams.get('t'))) {
+      options.log.warn('已拒絕未授權的觀眾 WebSocket 連線')
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
     }
@@ -279,8 +245,6 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     }),
     stop: () => new Promise<void>((resolve) => {
       clearInterval(pingTimer)
-      httpLimiter.dispose()
-      rotationLimiter.dispose()
       for (const socket of clients.keys()) {
         try {
           socket.close(1001, 'server shutting down')

@@ -1,0 +1,154 @@
+import type { ElectronApplication, Page } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { _electron as electron, expect, test } from '@playwright/test'
+
+interface DevSession {
+  token: string
+  joinUrl: string
+  localJoinUrl: string
+  wsUrl: string
+}
+
+async function devSession(): Promise<DevSession> {
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch('http://127.0.0.1:3002/api/dev/session')
+      if (response.ok) {
+        return await response.json() as DevSession
+      }
+    }
+    catch {
+      // The service is still starting.
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw new Error('Dev session endpoint did not become ready')
+}
+
+async function openWindow(
+  app: ElectronApplication,
+  url: string,
+  preload?: string,
+): Promise<Page> {
+  const windowPromise = app.waitForEvent('window')
+  await app.evaluate(async ({ BrowserWindow }, options) => {
+    const win = new BrowserWindow({
+      width: 900,
+      height: 700,
+      show: false,
+      webPreferences: {
+        contextIsolation: false,
+        nodeIntegration: false,
+        sandbox: false,
+        preload: options.preload,
+      },
+    })
+    await win.loadURL(options.url)
+  }, { url, preload })
+  return windowPromise
+}
+
+async function state(): Promise<{ devices: Array<{ id: string, rotation: number, intensity: number }> }> {
+  const response = await fetch('http://127.0.0.1:3002/api/state')
+  const payload = await response.json() as { snapshot: { devices: Array<{ id: string, rotation: number, intensity: number }> } }
+  return payload.snapshot
+}
+
+async function tilt(page: Page, gamma: number): Promise<void> {
+  await page.evaluate((value) => {
+    const event = new Event('deviceorientation')
+    Object.assign(event, { gamma: value, beta: 0 })
+    window.dispatchEvent(event)
+  }, gamma)
+}
+
+async function closeWindow(page: Page): Promise<void> {
+  try {
+    await page.evaluate(() => window.close())
+  }
+  catch {
+    // The renderer may already be closing.
+  }
+}
+
+test('device orientation flows through the public WebSocket into LiveState and OBS', async () => {
+  test.setTimeout(120_000)
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fan-interactify-e2e-interaction-'))
+  const sensorPreload = path.join(process.cwd(), 'tests', 'e2e', 'fixtures', 'sensor-preload.cjs')
+  const app = await electron.launch({
+    args: ['.'],
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      FAN_INTERACTIFY_MOCK_TUNNEL: '1',
+      FAN_INTERACTIFY_USER_DATA_DIR: userDataDir,
+    },
+  })
+
+  const pages: Page[] = []
+  try {
+    const window = await app.firstWindow()
+    await expect(window.locator('.qr-frame img')).toBeVisible({ timeout: 60_000 })
+
+    const session = await devSession()
+    const obsPage = await openWindow(app, 'http://127.0.0.1:3001/interactionPage')
+    pages.push(obsPage)
+
+    const audienceOne = await openWindow(app, session.localJoinUrl, sensorPreload)
+    pages.push(audienceOne)
+    await expect(audienceOne.locator('#status-text')).toHaveText('已連線', { timeout: 15_000 })
+    expect(await audienceOne.evaluate(() => navigator.maxTouchPoints)).toBe(1)
+
+    await tilt(audienceOne, 40)
+    await expect.poll(async () => (await state()).devices[0]?.rotation, { timeout: 15_000 }).toBe(1)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelector('#stage .device img')?.getAttribute('style') ?? ''
+    }), { timeout: 15_000 }).toContain('rotate(18deg)')
+
+    await tilt(audienceOne, -40)
+    await expect.poll(async () => (await state()).devices[0]?.rotation, { timeout: 15_000 }).toBe(-1)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelector('#stage .device img')?.getAttribute('style') ?? ''
+    }), { timeout: 15_000 }).toContain('rotate(-18deg)')
+
+    await tilt(audienceOne, 0)
+    await expect.poll(async () => (await state()).devices[0]?.rotation, { timeout: 15_000 }).toBe(0)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelector('#stage .device img')?.getAttribute('style') ?? ''
+    }), { timeout: 15_000 }).toContain('rotate(0deg)')
+
+    const audienceTwo = await openWindow(app, session.localJoinUrl, sensorPreload)
+    pages.push(audienceTwo)
+    await expect(audienceTwo.locator('#status-text')).toHaveText('已連線', { timeout: 15_000 })
+    await tilt(audienceTwo, 30)
+
+    await expect.poll(async () => (await state()).devices.length, { timeout: 15_000 }).toBe(2)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelectorAll('#stage .device').length
+    }), { timeout: 15_000 }).toBe(2)
+
+    await closeWindow(audienceTwo)
+    await expect.poll(async () => (await state()).devices.length, { timeout: 15_000 }).toBe(1)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelectorAll('#stage .device').length
+    }), { timeout: 15_000 }).toBe(1)
+
+    await closeWindow(audienceOne)
+    await expect.poll(async () => (await state()).devices.length, { timeout: 15_000 }).toBe(0)
+    await expect.poll(async () => obsPage.evaluate(() => {
+      return document.querySelectorAll('#stage .device').length
+    }), { timeout: 15_000 }).toBe(0)
+  }
+  finally {
+    for (const page of pages) {
+      await closeWindow(page).catch(() => {})
+    }
+    await app.close()
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})

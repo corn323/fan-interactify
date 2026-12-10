@@ -7,10 +7,40 @@
   const noteEl = document.getElementById('note')
   const stickEl = document.getElementById('stick')
 
+  const TOKEN_STORAGE_KEY = 'fan-interactify-session'
   const wsProtocol = location.protocol === 'https:'
     ? 'wss'
     : 'ws'
-  const wsUrl = `${wsProtocol}://${location.host}/ws`
+
+  function readSessionToken() {
+    const fromUrl = new URLSearchParams(location.search).get('t')
+    if (fromUrl) {
+      try {
+        window.sessionStorage.setItem(TOKEN_STORAGE_KEY, fromUrl)
+      }
+      catch {
+        // Storage may be unavailable in private mode.
+      }
+      try {
+        history.replaceState(null, '', location.pathname)
+      }
+      catch {
+        // Keep the query string if history cannot be rewritten.
+      }
+      return fromUrl
+    }
+    try {
+      return window.sessionStorage.getItem(TOKEN_STORAGE_KEY)
+    }
+    catch {
+      return null
+    }
+  }
+
+  const sessionToken = readSessionToken()
+  const wsUrl = sessionToken
+    ? `${wsProtocol}://${location.host}/ws?t=${encodeURIComponent(sessionToken)}`
+    : null
   const supportsOrientation = typeof window.DeviceOrientationEvent !== 'undefined'
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -76,6 +106,10 @@
   }
 
   function connect() {
+    if (!wsUrl) {
+      setStatus('token', '請掃描 QR Code 加入')
+      return
+    }
     if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
       return
     }
@@ -258,6 +292,17 @@
   }
 
   animate()
+
+  if (!sessionToken) {
+    setStatus('token', '請掃描 QR Code 加入')
+    if (noteEl) {
+      noteEl.hidden = true
+    }
+    if (hintEl) {
+      hintEl.textContent = '請使用直播主提供的 QR Code 開啟此頁面。'
+    }
+    return
+  }
 
   if (!supportsOrientation || !canUseSensor) {
     setStatus('unsupported', '僅支援手機或平板')

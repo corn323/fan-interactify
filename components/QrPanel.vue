@@ -8,6 +8,7 @@ const props = defineProps<{
   error: string | null
   url: string | null
   image: string | null
+  resolveUrl?: () => Promise<string | null>
 }>()
 
 const emit = defineEmits<{
@@ -21,15 +22,18 @@ let copiedTimer = 0
 const showSpinner = computed(() => props.pending || (props.online && !props.image))
 
 async function copyUrl(): Promise<void> {
-  if (!props.url) {
+  const value = props.resolveUrl
+    ? await props.resolveUrl()
+    : props.url
+  if (!value) {
     return
   }
   try {
-    await navigator.clipboard.writeText(props.url)
+    await navigator.clipboard.writeText(value)
   }
   catch {
     const input = document.createElement('textarea')
-    input.value = props.url
+    input.value = value
     input.setAttribute('readonly', '')
     input.style.position = 'fixed'
     input.style.opacity = '0'

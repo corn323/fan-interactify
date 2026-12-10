@@ -12,6 +12,7 @@ const {
   tunnelOnline,
   tunnelPending,
   publicUrl,
+  getJoinUrl,
   startService,
   stopService,
   restartTunnel,
@@ -183,6 +184,7 @@ function goSettings(): void {
           :error="hasTunnelError ? tunnelError : null"
           :url="publicUrl"
           :image="qrCode"
+          :resolve-url="getJoinUrl"
           @restart="restartTunnel"
           @settings="goSettings"
         />

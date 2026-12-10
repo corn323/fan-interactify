@@ -3,20 +3,24 @@ import type { PublicSettings, SettingsPatch, TunnelProvider } from '../../types/
 import type { AppDatabase } from './database'
 import type { LocalServer } from './localServer'
 import type { PublicServer } from './publicServer'
+import type { SessionToken } from './sessionToken'
 import type { SettingsStore } from './settings'
+import type { TunnelController } from './tunnel'
 import EventEmitter from 'node:events'
 import QRCode from 'qrcode'
 import { LiveState } from './liveState'
 import { createLocalServer } from './localServer'
 import { createPublicServer } from './publicServer'
-import { TunnelManager } from './tunnel'
+import { SessionToken as SessionTokenStore } from './sessionToken'
+import { MockTunnelManager, TunnelManager } from './tunnel'
 
 export interface AppServiceOptions {
   settings: SettingsStore
   liveState: LiveState
   publicServer: PublicServer
   localServer: LocalServer
-  tunnel: TunnelManager
+  sessionToken: SessionToken
+  tunnel: TunnelController
   db: AppDatabase
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -106,6 +110,7 @@ export class AppService extends EventEmitter {
     this.service.status = 'starting'
     this.service.error = null
     this.service.startedAt = null
+    this.options.sessionToken.rotate()
     this.emitState()
 
     try {
@@ -163,6 +168,7 @@ export class AppService extends EventEmitter {
     this.options.liveState.clear()
     await this.options.localServer.stop()
     await this.options.publicServer.stop()
+    this.options.sessionToken.invalidate()
     this.service.status = 'stopped'
     this.service.startedAt = null
     this.service.error = null
@@ -211,8 +217,12 @@ export class AppService extends EventEmitter {
     return this.getState()
   }
 
+  getJoinUrl(): string | null {
+    return this.options.localServer.getJoinUrl()
+  }
+
   async getQrCode(): Promise<string | null> {
-    const url = this.tunnelState.publicUrl
+    const url = this.options.localServer.getJoinUrl()
     if (!url) {
       return null
     }
@@ -280,6 +290,7 @@ export class AppService extends EventEmitter {
     this.options.liveState.clear()
     await this.options.localServer.stop()
     await this.options.publicServer.stop()
+    this.options.sessionToken.invalidate()
   }
 
   private scheduleState(): void {
@@ -322,35 +333,50 @@ export function createAppService(input: {
   localPort: number
   audienceDir: string
   interactionDir: string
+  simulatorDir?: string
+  devMode?: boolean
+  mockTunnel?: boolean
   cloudflaredPath: string
   logger: AppServiceOptions['logger']
 }): AppService {
   const liveState = new LiveState()
+  const sessionToken = new SessionTokenStore()
   const publicServer = createPublicServer({
     port: input.publicPort,
     audienceDir: input.audienceDir,
     interactionDir: input.interactionDir,
     liveState,
+    sessionToken,
     log: input.logger,
   })
   const localServer = createLocalServer({
     port: input.localPort,
+    publicPort: input.publicPort,
     audienceDir: input.audienceDir,
     interactionDir: input.interactionDir,
+    simulatorDir: input.simulatorDir,
+    devMode: input.devMode,
     liveState,
+    sessionToken,
     log: input.logger,
   })
   let appService: AppService
-  const tunnel = new TunnelManager({
-    binaryPath: input.cloudflaredPath,
-    logger: input.logger,
-    onState: update => appService?.handleTunnelUpdate(update),
-  })
+  const tunnel: TunnelController = input.mockTunnel
+    ? new MockTunnelManager({
+        logger: input.logger,
+        onState: update => appService?.handleTunnelUpdate(update),
+      })
+    : new TunnelManager({
+        binaryPath: input.cloudflaredPath,
+        logger: input.logger,
+        onState: update => appService?.handleTunnelUpdate(update),
+      })
   appService = new AppService({
     settings: input.settings,
     liveState,
     publicServer,
     localServer,
+    sessionToken,
     tunnel,
     db: input.db,
     logger: input.logger,

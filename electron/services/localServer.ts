@@ -1,5 +1,7 @@
+import type { Request } from 'express'
 import type { LiveSnapshot } from '../../types/live'
 import type { LiveState } from './liveState'
+import type { SessionToken } from './sessionToken'
 import http from 'node:http'
 import path from 'node:path'
 import express from 'express'
@@ -9,10 +11,14 @@ import { applySecurityHeaders, loopbackOriginAllowed } from './httpUtils'
 
 export interface LocalServerOptions {
   port: number
+  publicPort: number
   host?: string
   audienceDir: string
   interactionDir: string
+  simulatorDir?: string
+  devMode?: boolean
   liveState: LiveState
+  sessionToken: SessionToken
   log: {
     info: (message: string, extra?: unknown) => void
     warn: (message: string, extra?: unknown) => void
@@ -27,6 +33,7 @@ export interface LocalServer {
   stop: () => Promise<void>
   setPublicUrl: (url: string | null) => void
   getPublicUrl: () => string | null
+  getJoinUrl: () => string | null
   isRunning: () => boolean
 }
 
@@ -44,6 +51,28 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
   let qrCache: { url: string, svg: string } | null = null
   let pendingBroadcast: NodeJS.Timeout | null = null
   let lastSnapshot: LiveSnapshot = options.liveState.snapshot()
+
+  function joinUrl(): string | null {
+    const token = options.sessionToken.current()
+    if (!publicUrl || !token) {
+      return null
+    }
+    try {
+      const url = new URL(publicUrl)
+      url.searchParams.set('t', token)
+      return url.toString()
+    }
+    catch {
+      return null
+    }
+  }
+
+  function isLocalDevRequest(req: Request): boolean {
+    const remote = req.socket.remoteAddress
+    const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+    const forwarded = req.headers['cf-connecting-ip'] ?? req.headers['x-forwarded-for']
+    return loopback && forwarded === undefined
+  }
 
   const unsubscribe = options.liveState.subscribe((snapshot) => {
     lastSnapshot = snapshot
@@ -69,20 +98,21 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
   }
 
   async function qrSvg(): Promise<string | null> {
-    if (!publicUrl) {
+    const target = joinUrl()
+    if (!target) {
       return null
     }
-    if (qrCache?.url === publicUrl) {
+    if (qrCache?.url === target) {
       return qrCache.svg
     }
-    const svg = await QRCode.toString(publicUrl, {
+    const svg = await QRCode.toString(target, {
       type: 'svg',
       width: 256,
       margin: 2,
       errorCorrectionLevel: 'M',
       color: { dark: '#0b1220', light: '#ffffff' },
     })
-    qrCache = { url: publicUrl, svg }
+    qrCache = { url: target, svg }
     return svg
   }
 
@@ -100,6 +130,36 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
     res.setHeader('Cache-Control', 'no-store')
     res.json({ publicUrl, snapshot: lastSnapshot })
   })
+
+  const simulatorDir = options.simulatorDir
+  if (options.devMode && simulatorDir) {
+    app.get('/api/dev/session', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store')
+      if (!isLocalDevRequest(req)) {
+        res.status(404).json({ error: 'not_found' })
+        return
+      }
+      const token = options.sessionToken.current()
+      if (!token) {
+        res.status(503).json({ error: 'service_not_running' })
+        return
+      }
+      res.json({
+        token,
+        joinUrl: joinUrl(),
+        localJoinUrl: `http://127.0.0.1:${options.publicPort}/?t=${encodeURIComponent(token)}`,
+        wsUrl: `ws://127.0.0.1:${options.publicPort}/ws`,
+      })
+    })
+
+    app.get('/simulator', (_req, res) => {
+      res.sendFile(path.join(simulatorDir, 'index.html'))
+    })
+    app.use('/simulator', express.static(simulatorDir, {
+      index: 'index.html',
+      maxAge: 'no-store',
+    }))
+  }
 
   app.get('/lightStick.png', (_req, res) => {
     res.sendFile(path.join(options.audienceDir, 'lightStick.png'))
@@ -197,6 +257,7 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
       }
     },
     getPublicUrl: () => publicUrl,
+    getJoinUrl: () => joinUrl(),
     start: () => new Promise<void>((resolve, reject) => {
       const onListening = (): void => {
         options.log.info(`本機控制伺服器已啟動於 ${host}:${options.port}`)

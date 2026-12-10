@@ -13,7 +13,7 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,8 +30,11 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Type check
+      - name: Renderer type check
         run: npm run typecheck
+
+      - name: Electron type check
+        run: npx tsc -p tsconfig.electron.json
 
       - name: Unit tests
         run: npm test
@@ -44,3 +47,31 @@ jobs:
 
       - name: Build Electron main process
         run: npm run build:electron
+
+      - name: E2E tests
+        run: npm run test:e2e
+
+      - name: Windows package smoke build
+        run: npm run pack
+
+      - name: Packaged Electron smoke test
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path release -Recurse -Filter Fan-Interactify.exe | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "Packaged executable not found"
+            exit 1
+          }
+          "FAN_INTERACTIFY_PACKAGED_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          npx playwright test tests/e2e/packaged.spec.ts
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            test-results
+            playwright-report
+          if-no-files-found: ignore
+          retention-days: 7

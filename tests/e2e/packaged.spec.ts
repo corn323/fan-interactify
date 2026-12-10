@@ -16,6 +16,8 @@ test('packaged build renders through the app protocol', async () => {
     args: [],
     env: {
       ...process.env,
+      NODE_ENV: 'test',
+      FAN_INTERACTIFY_MOCK_TUNNEL: '1',
       FAN_INTERACTIFY_USER_DATA_DIR: userDataDir,
     },
   })

@@ -13,6 +13,13 @@ export interface TunnelStateUpdate {
   error: string | null
 }
 
+export interface TunnelController {
+  readonly url: string | null
+  start: (provider: TunnelProvider, port: number, ngrokToken?: string | null) => Promise<void>
+  restart: () => Promise<void>
+  stop: (resetState?: boolean) => Promise<void>
+}
+
 export interface TunnelManagerOptions {
   binaryPath: string
   onState: (update: TunnelStateUpdate) => void
@@ -51,7 +58,7 @@ export function parseCloudflaredUrl(text: string): string | null {
   return matches[matches.length - 1]!.toLowerCase()
 }
 
-export class TunnelManager {
+export class TunnelManager implements TunnelController {
   private child: ChildProcess | null = null
   private ngrokListener: NgrokListenerLike | null = null
   private desired = false
@@ -155,15 +162,16 @@ export class TunnelManager {
     if (!this.desired) {
       return
     }
+    this.emit(this.attempts === 0
+      ? 'starting'
+      : 'reconnecting', null, null)
+
     if (!fs.existsSync(this.options.binaryPath)) {
       this.options.logger.error('找不到 cloudflared 執行檔', { path: this.options.binaryPath })
       this.emit('error', null, '找不到 Cloudflare Tunnel 元件，請重新安裝應用程式。')
       return
     }
 
-    this.emit(this.attempts === 0
-      ? 'starting'
-      : 'reconnecting', null, null)
     let output = ''
     const child = spawn(this.options.binaryPath, buildCloudflaredArgs(this.port), {
       windowsHide: true,
@@ -201,7 +209,19 @@ export class TunnelManager {
     this.startupTimer.unref?.()
 
     child.on('error', (error) => {
+      if (this.child === child) {
+        this.child = null
+      }
+      if (this.startupTimer) {
+        clearTimeout(this.startupTimer)
+        this.startupTimer = null
+      }
+      if (!this.desired || this.stopping) {
+        return
+      }
+      this.desired = false
       this.options.logger.error('Cloudflare Tunnel 程序錯誤', { message: error.message })
+      this.emit('error', null, '無法啟動 Cloudflare Tunnel 元件，請確認程式已正確安裝後再試。')
     })
 
     child.on('exit', (code, signal) => {
@@ -264,6 +284,72 @@ export class TunnelManager {
         : String(error)
       this.options.logger.error('Ngrok 啟動失敗', { message })
       this.emit('error', null, `Ngrok 啟動失敗：${friendlyNgrokError(message)}`)
+    }
+  }
+}
+
+export interface MockTunnelOptions {
+  onState: (update: TunnelStateUpdate) => void
+  logger: {
+    info: (message: string, extra?: unknown) => void
+    warn: (message: string, extra?: unknown) => void
+    error: (message: string, extra?: unknown) => void
+  }
+}
+
+export class MockTunnelManager implements TunnelController {
+  private provider: TunnelProvider = 'cloudflare'
+  private currentUrl: string | null = null
+  private timer: NodeJS.Timeout | null = null
+  private sequence = 0
+
+  constructor(private readonly options: MockTunnelOptions) {}
+
+  get url(): string | null {
+    return this.currentUrl
+  }
+
+  async start(provider: TunnelProvider): Promise<void> {
+    await this.stop(false)
+    this.provider = provider
+    this.options.logger.info('使用測試用 Mock Tunnel')
+    this.options.onState({
+      status: 'starting',
+      provider,
+      publicUrl: null,
+      error: null,
+    })
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.sequence += 1
+      this.currentUrl = `https://mock-${this.sequence}.trycloudflare.test`
+      this.options.onState({
+        status: 'online',
+        provider: this.provider,
+        publicUrl: this.currentUrl,
+        error: null,
+      })
+    }, 30)
+    this.timer.unref?.()
+  }
+
+  async restart(): Promise<void> {
+    await this.start(this.provider)
+  }
+
+  async stop(resetState = true): Promise<void> {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.currentUrl = null
+    if (resetState) {
+      this.options.onState({
+        status: 'disabled',
+        provider: this.provider,
+        publicUrl: null,
+        error: null,
+      })
     }
   }
 }

@@ -15,6 +15,19 @@ export interface LegacyImportResult {
   rows: number
 }
 
+export interface LegacyDeviceRow {
+  id: string
+  rotation: number
+  updatedAt: string | null
+  source: string
+}
+
+export interface LegacyImportError {
+  source: string
+  error: string
+  failedAt: string
+}
+
 export interface AppDatabase {
   readonly file: string
   getSetting: (key: string) => string | null
@@ -24,11 +37,13 @@ export interface AppDatabase {
   clearSettings: () => void
   countLegacyDevices: () => number
   clearLegacyDevices: () => number
+  legacyDevices: () => LegacyDeviceRow[]
   legacyImports: () => LegacyImportResult[]
+  legacyImportErrors: () => LegacyImportError[]
   close: () => void
 }
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 function migrateSchema(db: DatabaseSync): void {
   db.exec(`
@@ -65,6 +80,14 @@ function migrateSchema(db: DatabaseSync): void {
     );
   `)
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS legacy_import_errors (
+      source TEXT PRIMARY KEY,
+      error TEXT NOT NULL,
+      failed_at TEXT NOT NULL
+    );
+  `)
+
   const current = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null }
   if ((current.version ?? 0) < SCHEMA_VERSION) {
     db.prepare('INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
@@ -86,54 +109,53 @@ function copyLegacyDatabase(source: string, backupDir: string): string {
   return backup
 }
 
-interface LegacyRow {
-  id?: unknown
-  rotation?: unknown
-  updateAt?: unknown
-  upDateAt?: unknown
+function normalizeColumns(row: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {}
+  for (const key of Object.keys(row)) {
+    normalized[key.toLowerCase()] = row[key]
+  }
+  return normalized
 }
 
 function readLegacyRows(backup: string): Array<{ id: string, rotation: number, updatedAt: string | null }> {
-  let legacy: DatabaseSync | null = null
+  const legacy = new DatabaseSync(backup)
   try {
-    legacy = new DatabaseSync(backup)
     const table = legacy.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) = 'userdata'
     `).get() as { name?: string } | undefined
     if (!table?.name) {
       return []
     }
-    const rows = legacy.prepare(`SELECT * FROM "${table.name}"`).all() as LegacyRow[]
+    const rows = legacy.prepare(`SELECT * FROM "${table.name}"`).all() as Array<Record<string, unknown>>
     const mapped: Array<{ id: string, rotation: number, updatedAt: string | null }> = []
     for (const raw of rows) {
-      if (typeof raw.id !== 'string' || raw.id.length === 0) {
+      const row = normalizeColumns(raw)
+      const id = row.id
+      if (typeof id !== 'string' || id.length === 0) {
         continue
       }
-      const rotationValue = typeof raw.rotation === 'number'
-        ? raw.rotation
-        : Number(raw.rotation)
+      const rotationValue = typeof row.rotation === 'number'
+        ? row.rotation
+        : Number(row.rotation)
       if (!Number.isFinite(rotationValue)) {
         continue
       }
-      const rawDate = raw.updateAt ?? raw.upDateAt
+      const rawDate = row.updatedat ?? row.updateat
       const updatedAt = typeof rawDate === 'string'
         ? rawDate
         : rawDate === null || rawDate === undefined
           ? null
           : String(rawDate)
       mapped.push({
-        id: raw.id.slice(0, 120),
+        id: id.slice(0, 120),
         rotation: Math.max(-1, Math.min(1, Math.trunc(rotationValue))),
         updatedAt,
       })
     }
     return mapped
   }
-  catch {
-    return []
-  }
   finally {
-    legacy?.close()
+    legacy.close()
   }
 }
 
@@ -145,6 +167,9 @@ function importLegacyFiles(db: DatabaseSync, files: string[], backupDir: string)
   `)
   const mark = db.prepare(`
     INSERT OR REPLACE INTO legacy_imports (source, backup, rows, imported_at) VALUES (?, ?, ?, ?)
+  `)
+  const markError = db.prepare(`
+    INSERT OR REPLACE INTO legacy_import_errors (source, error, failed_at) VALUES (?, ?, ?)
   `)
   const existing = new Set(
     (db.prepare('SELECT source FROM legacy_imports').all() as Array<{ source: string }>).map(row => row.source),
@@ -165,8 +190,14 @@ function importLegacyFiles(db: DatabaseSync, files: string[], backupDir: string)
       mark.run(source, backup, rows.length, importedAt)
       results.push({ source, backup, rows: rows.length })
     }
-    catch {
+    catch (error) {
       // A broken legacy database must not prevent the app from starting.
+      const message = error instanceof Error
+        ? error.message
+        : String(error)
+      const failedAt = new Date().toISOString()
+      mark.run(source, backup, 0, failedAt)
+      markError.run(source, message.slice(0, 500), failedAt)
     }
   }
   return results
@@ -221,12 +252,35 @@ export function openDatabase(options: OpenDatabaseOptions): AppDatabase {
       const result = db.prepare('DELETE FROM legacy_device_data').run()
       return Number(result.changes)
     },
+    legacyDevices() {
+      const rows = db.prepare(`
+        SELECT device_id, rotation, updated_at, source FROM legacy_device_data ORDER BY device_id
+      `).all()
+      return rows.map(row => ({
+        id: String(row.device_id),
+        rotation: Number(row.rotation),
+        updatedAt: row.updated_at === null || row.updated_at === undefined
+          ? null
+          : String(row.updated_at),
+        source: String(row.source),
+      }))
+    },
     legacyImports() {
       const rows = db.prepare('SELECT source, backup, rows FROM legacy_imports ORDER BY imported_at').all()
       return rows.map(row => ({
         source: String(row.source),
         backup: String(row.backup),
         rows: Number(row.rows),
+      }))
+    },
+    legacyImportErrors() {
+      const rows = db.prepare(`
+        SELECT source, error, failed_at FROM legacy_import_errors ORDER BY failed_at
+      `).all()
+      return rows.map(row => ({
+        source: String(row.source),
+        error: String(row.error),
+        failedAt: String(row.failed_at),
       }))
     },
     close() {
