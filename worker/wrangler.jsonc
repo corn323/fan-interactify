@@ -9,7 +9,7 @@
     {
       "binding": "DB",
       "database_name": "fan-interactify-tunnel",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "0d24c0a2-7fcf-4468-a601-38ee96dde5f8",
       "migrations_dir": "migrations"
     }
   ],
