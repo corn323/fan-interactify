@@ -17,7 +17,10 @@
     "crons": ["*/10 * * * *"]
   },
   "vars": {
-    "TUNNEL_BASE_DOMAIN": "tunnel.example.com",
+    // 必填：填入你 Cloudflare 帳號內實際存在的 Zone 子網域，例如 tunnel.corn323.com。
+    // 保留空字串時 Worker 會拒絕建立 Session，不會誤用範例網域。
+    "TUNNEL_BASE_DOMAIN": "",
+    "TURNSTILE_EXPECTED_HOSTNAME": "127.0.0.1",
     "ORIGIN_SERVICE": "http://127.0.0.1:3001"
   }
 }

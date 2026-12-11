@@ -29,7 +29,11 @@ function apiRequest(method: string, urlPath: string, options: { body?: unknown, 
 }
 
 async function createSession(harness: WorkerHarness): Promise<CreatedSession> {
-  const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), harness.env, undefined, harness.deps)
+  const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+    body: {
+      turnstileToken: harness.nextTurnstileToken(),
+    },
+  }), harness.env, undefined, harness.deps)
   expect(response.status).toBe(201)
   const payload = await response.json() as { session: CreatedSession }
   return payload.session
@@ -62,7 +66,11 @@ describe('tunnel worker limits', () => {
     const h = harness({ maxActiveTunnels: 1 })
     await createSession(h)
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(429)
     expect(await response.json()).toMatchObject({
       error: { code: 'capacity_limit' },
@@ -75,7 +83,11 @@ describe('tunnel worker limits', () => {
     const h = harness({ maxDailyTunnels: 1 })
     await createSession(h)
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(429)
     expect(await response.json()).toMatchObject({
       error: { code: 'daily_limit' },
@@ -88,7 +100,11 @@ describe('tunnel worker limits', () => {
     const h = harness()
     h.cf.totalTunnels = 900
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(503)
     expect(await response.json()).toMatchObject({
       error: { code: 'account_capacity' },
@@ -102,7 +118,11 @@ describe('tunnel worker limits', () => {
     const h = harness({ maxCreateAttempts: 1 })
     h.cf.failTunnelList = 1
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(503)
     expect(await response.json()).toMatchObject({
       error: { code: 'capacity_unverified' },
@@ -114,14 +134,26 @@ describe('tunnel worker limits', () => {
     const h = harness({ maxCreateAttempts: 3 })
     h.cf.rateLimitTunnelCreate = 99
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(429)
     expect(await response.json()).toMatchObject({
       error: { code: 'cloudflare_rate_limited' },
     })
     expect(h.cf.calls.filter(call => call.method === 'POST' && call.path.endsWith('/cfd_tunnel'))).toHaveLength(3)
+    expect(quotaActive(h)).toBe(1)
+    expect(dailyCreated(h)).toBe(1)
+    expect(h.db.query<{ status: string }>('SELECT status FROM sessions')[0]?.status).toBe('cleanup_pending')
+
+    await handleScheduled({
+      scheduledTime: h.now(),
+      cron: '*/10 * * * *',
+    }, h.env, undefined, h.deps)
     expect(quotaActive(h)).toBe(0)
-    expect(dailyCreated(h)).toBe(0)
+    expect(h.db.query<{ status: string }>('SELECT status FROM sessions')[0]?.status).toBe('deleted')
   })
 
   it('retries a transient 429 and then succeeds', async () => {
@@ -158,7 +190,11 @@ describe('tunnel worker limits', () => {
     const h = harness({ createRatePerHour: 1 })
     await createSession(h)
 
-    const second = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const second = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(second.status).toBe(429)
     expect(await second.json()).toMatchObject({
       error: { code: 'rate_limited' },

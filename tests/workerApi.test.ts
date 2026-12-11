@@ -40,8 +40,13 @@ function apiRequest(
   })
 }
 
-async function createSession(harness: WorkerHarness, body: unknown = {}): Promise<CreatePayload> {
-  const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body }), harness.env, undefined, harness.deps)
+async function createSession(harness: WorkerHarness, body: Record<string, unknown> = {}): Promise<CreatePayload> {
+  const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+    body: {
+      turnstileToken: harness.nextTurnstileToken(),
+      ...body,
+    },
+  }), harness.env, undefined, harness.deps)
   expect(response.status).toBe(201)
   return await response.json() as CreatePayload
 }
@@ -170,7 +175,11 @@ describe('tunnel worker sessions', () => {
     const h = harness({ maxCreateAttempts: 1 })
     h.cf.failDnsCreate = 1
 
-    const response = await handleRequest(apiRequest('POST', '/v1/sessions', { body: {} }), h.env, undefined, h.deps)
+    const response = await handleRequest(apiRequest('POST', '/v1/sessions', {
+      body: {
+        turnstileToken: h.nextTurnstileToken(),
+      },
+    }), h.env, undefined, h.deps)
     expect(response.status).toBe(502)
     expect(h.cf.tunnels.size).toBe(0)
     expect(h.cf.dns.size).toBe(0)

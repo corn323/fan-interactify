@@ -1,5 +1,14 @@
 const encoder = new TextEncoder()
 
+export const MIN_IP_HASH_SALT_LENGTH = 32
+
+export function isValidIpHashSalt(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length < MIN_IP_HASH_SALT_LENGTH || value.trim() !== value) {
+    return false
+  }
+  return new Set(value).size >= 8
+}
+
 function toHex(bytes: Uint8Array): string {
   let value = ''
   for (const byte of bytes) {

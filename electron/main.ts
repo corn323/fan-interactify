@@ -1,4 +1,5 @@
 import type { MenuItemConstructorOptions, NativeImage } from 'electron'
+import type { TurnstileTokenProvider } from '../types/managedTunnel'
 import type { AppService } from './services/appService'
 import type { AppDatabase } from './services/database'
 import type { TrayController } from './tray'
@@ -19,6 +20,7 @@ import {
   preloadFile,
   rendererDir,
   simulatorDir,
+  turnstilePreloadFile,
   userDatabaseFile,
   wavingItemsDir,
 } from './paths'
@@ -26,7 +28,9 @@ import { createAppService } from './services/appService'
 import { openDatabase } from './services/database'
 import { resolveManagedTunnelWorkerUrl } from './services/managedTunnel'
 import { SettingsStore } from './services/settings'
+import { createTurnstileTokenProvider, resolveTurnstileSiteKey } from './services/turnstile'
 import { createTrayController } from './tray'
+import { createTurnstileWindowHost } from './turnstileWindow'
 import { createMainWindow, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from './window'
 import { hideWindowToTray, showWindowFromTray } from './windowVisibility'
 
@@ -278,6 +282,25 @@ async function bootstrap(): Promise<void> {
 
   devServerUrl = process.env.ELECTRON_RENDERER_URL ?? process.env.VITE_DEV_SERVER_URL ?? null
 
+  const mockTunnel = process.env.NODE_ENV === 'test' && process.env.FAN_INTERACTIFY_MOCK_TUNNEL === '1'
+  const turnstileSiteKey = resolveTurnstileSiteKey(
+    process.env,
+    !app.isPackaged || process.env.NODE_ENV === 'test',
+  )
+  let turnstileTokenProvider: TurnstileTokenProvider | null = null
+  if (!mockTunnel && turnstileSiteKey) {
+    const turnstileHost = createTurnstileWindowHost({
+      preload: turnstilePreloadFile(),
+      getParentWindow: () => mainWindow,
+      logger,
+    })
+    turnstileTokenProvider = createTurnstileTokenProvider({
+      siteKey: turnstileSiteKey,
+      localUrl: `http://127.0.0.1:${LOCAL_PORT}`,
+      host: turnstileHost,
+    })
+  }
+
   appService = createAppService({
     db: database,
     settings,
@@ -288,9 +311,10 @@ async function bootstrap(): Promise<void> {
     wavingItemsDir: wavingItemsDir(),
     simulatorDir: simulatorDir(),
     devMode: !app.isPackaged,
-    mockTunnel: process.env.NODE_ENV === 'test' && process.env.FAN_INTERACTIFY_MOCK_TUNNEL === '1',
+    mockTunnel,
     cloudflaredPath: cloudflaredBinary(),
     managedTunnelWorkerUrl: resolveManagedTunnelWorkerUrl(),
+    turnstileTokenProvider,
     logger,
   })
 

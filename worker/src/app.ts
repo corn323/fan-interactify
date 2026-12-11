@@ -1,9 +1,10 @@
 import type { TunnelLimits } from './config'
 import type { Env, ExecutionContext, ScheduledEvent } from './types'
+import { MANAGED_TUNNEL_TURNSTILE_ACTION } from '../../types/managedTunnel'
 import { CloudflareApi } from './cloudflare'
 import { LIMITS, PROVISIONING_STALE_MS, SESSION_TTL_MS } from './config'
 import { ApiError, CloudflareApiError } from './errors'
-import { dayKey, hashIp, randomBase64Url, randomHex, sha256Hex, timingSafeEqualHex } from './security'
+import { dayKey, hashIp, isValidIpHashSalt, randomBase64Url, randomHex, sha256Hex, timingSafeEqualHex } from './security'
 import { SessionStore } from './store'
 import { verifyTurnstile } from './turnstile'
 
@@ -113,7 +114,7 @@ async function createSession(
   limits: TunnelLimits,
   deps: AppDependencies,
 ): Promise<Response> {
-  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID || !env.TUNNEL_BASE_DOMAIN) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID || !env.TUNNEL_BASE_DOMAIN || !env.TURNSTILE_SECRET) {
     return fail(503, 'not_configured', '管理服務尚未完成設定。')
   }
   const baseDomain = normalizeBaseDomain(env.TUNNEL_BASE_DOMAIN)
@@ -130,14 +131,17 @@ async function createSession(
   const turnstileToken = typeof body.turnstileToken === 'string'
     ? body.turnstileToken
     : undefined
-  if (env.TURNSTILE_SECRET) {
-    const verified = await verifyTurnstile(turnstileToken, ip, {
-      secret: env.TURNSTILE_SECRET,
-      fetchImpl: deps.fetchImpl,
-    })
-    if (!verified) {
-      return fail(403, 'turnstile_failed', '人機驗證失敗，請重新嘗試。')
+  const verification = await verifyTurnstile(turnstileToken, ip, {
+    secret: env.TURNSTILE_SECRET,
+    expectedHostname: env.TURNSTILE_EXPECTED_HOSTNAME ?? '127.0.0.1',
+    expectedAction: MANAGED_TUNNEL_TURNSTILE_ACTION,
+    fetchImpl: deps.fetchImpl,
+  })
+  if (!verification.ok) {
+    if (verification.failure === 'token_expired') {
+      return fail(403, 'turnstile_expired', '人機驗證已過期，請重新驗證。')
     }
+    return fail(403, 'turnstile_failed', '人機驗證失敗，請重新嘗試。')
   }
 
   const day = dayKey(now)
@@ -173,26 +177,38 @@ async function createSession(
   }
 
   const sessionId = randomHex(16)
+  const tunnelName = `fan-interactify-${sessionId}`
   const hostname = `fi-${sessionId.slice(0, 12)}.${baseDomain}`
   const secret = randomBase64Url(32)
   const secretHash = await sha256Hex(secret)
   const expiresAt = now + SESSION_TTL_MS
+
+  try {
+    await store.insertProvisioning({
+      id: sessionId,
+      tunnelName,
+      hostname,
+      secretHash,
+      createdAt: now,
+      expiresAt,
+    })
+  }
+  catch {
+    await store.releaseActiveSlot()
+    await store.releaseDailyCreate(day)
+    return fail(503, 'storage_unavailable', '管理資料暫時無法寫入，請稍後再試。')
+  }
 
   let tunnelId: string | null = null
   let dnsRecordId: string | null = null
   let zoneId: string | null = null
 
   try {
-    const tunnel = await cf.createTunnel(`fan-interactify-${sessionId}`)
+    const tunnel = await cf.createTunnel(tunnelName)
     tunnelId = tunnel.id
-    await store.insertProvisioning({
-      id: sessionId,
-      tunnelId,
-      hostname,
-      secretHash,
-      createdAt: now,
-      expiresAt,
-    })
+    if (!await store.attachTunnelId(sessionId, tunnelId)) {
+      throw new Error('session_attach_failed')
+    }
     zoneId = await cf.resolveZoneId(baseDomain, env.CF_ZONE_ID)
     await cf.configureTunnel(tunnel.id, hostname, originService(env))
     dnsRecordId = await cf.createDnsRecord(zoneId, hostname, tunnel.id)
@@ -226,27 +242,46 @@ async function createSession(
         cleaned = false
       }
     }
-    if (tunnelId) {
-      if (cleaned) {
-        await store.markDeleted(sessionId)
-        await store.releaseActiveSlot()
+
+    try {
+      if (tunnelId) {
+        if (cleaned) {
+          if (await store.markDeleted(sessionId)) {
+            await store.releaseActiveSlot()
+          }
+        }
+        else {
+          await store.markCleanupPending(sessionId, 'cleanup_failed')
+        }
+      }
+      else if (isDefiniteCloudflareClientError(error)) {
+        if (await store.markDeleted(sessionId)) {
+          await store.releaseActiveSlot()
+        }
       }
       else {
-        await store.markCleanupPending(sessionId, 'cleanup_failed')
+        await store.markCleanupPending(sessionId, 'tunnel_unconfirmed')
       }
     }
-    else {
-      await store.releaseActiveSlot()
-      await store.releaseDailyCreate(day)
+    catch {
+      // The provisioning row stays for the scheduled recovery job.
     }
+
     if (error instanceof CloudflareApiError) {
+      if (error.code === 'zone_mismatch' || error.code === 'zone_not_found') {
+        return fail(503, 'not_configured', '管理服務網域設定不正確。')
+      }
       if (error.status === 429) {
         return fail(429, 'cloudflare_rate_limited', 'Cloudflare 暫時限流，請稍後再試。')
       }
       return fail(502, 'cloudflare_error', 'Cloudflare 暫時無法建立 Tunnel，請稍後再試。')
     }
-    throw error
+    return fail(502, 'provisioning_failed', '高人數連線建立失敗，已嘗試清理，請稍後再試。')
   }
+}
+
+function isDefiniteCloudflareClientError(error: unknown): boolean {
+  return error instanceof CloudflareApiError && error.status >= 400 && error.status < 500 && error.status !== 429
 }
 
 async function deleteSession(
@@ -292,6 +327,36 @@ async function deleteSession(
     maxAttempts: limits.maxCreateAttempts,
   })
 
+  const expectedName = session.tunnel_name
+  if (!expectedName.startsWith('fan-interactify-')) {
+    await store.markCleanupFailed(sessionId, 'tunnel_name_mismatch')
+    return fail(409, 'cleanup_conflict', '連線資料不一致，已停止自動刪除以避免誤刪資源。')
+  }
+
+  let tunnelId = session.tunnel_id
+  try {
+    if (tunnelId) {
+      const tunnel = await cf.getTunnel(tunnelId)
+      if (!tunnel) {
+        tunnelId = null
+      }
+      else if (tunnel.name !== expectedName) {
+        await store.markCleanupFailed(sessionId, 'tunnel_name_mismatch')
+        return fail(409, 'cleanup_conflict', '連線資料不一致，已停止自動刪除以避免誤刪資源。')
+      }
+    }
+    else {
+      tunnelId = await cf.findTunnelByName(expectedName)
+      if (tunnelId) {
+        await store.attachTunnelId(sessionId, tunnelId)
+      }
+    }
+  }
+  catch {
+    await store.markCleanupPending(sessionId, 'tunnel_lookup_failed')
+    return fail(503, 'cleanup_failed', '暫時無法確認遠端資源，會在稍後自動清理。')
+  }
+
   let cleaned = true
   if (session.dns_record_id) {
     const zoneId = session.zone_id ?? env.CF_ZONE_ID
@@ -307,9 +372,9 @@ async function deleteSession(
       cleaned = false
     }
   }
-  if (cleaned) {
+  if (cleaned && tunnelId) {
     try {
-      await cf.deleteTunnel(session.tunnel_id)
+      await cf.deleteTunnel(tunnelId)
     }
     catch {
       cleaned = false
@@ -362,8 +427,11 @@ export async function handleRequest(
 
   try {
     const store = new SessionStore(env.DB, () => now)
+    if (!isValidIpHashSalt(env.IP_HASH_SALT)) {
+      return fail(503, 'server_misconfigured', '管理服務設定不完整，請聯絡服務提供者。')
+    }
     const ip = request.headers.get('cf-connecting-ip') ?? '127.0.0.1'
-    const ipHash = await hashIp(ip, env.IP_HASH_SALT ?? '')
+    const ipHash = await hashIp(ip, env.IP_HASH_SALT)
     const minuteWindow = Math.floor(now / 60_000) * 60_000
     if (!await store.consumeRateLimit(`request:${ipHash}`, minuteWindow, limits.requestRatePerMinute)) {
       return fail(429, 'rate_limited', '請求過於頻繁，請稍後再試。')
@@ -420,8 +488,37 @@ export async function handleScheduled(
     if (!cf) {
       break
     }
+    const expectedName = row.tunnel_name
+    if (!expectedName.startsWith('fan-interactify-')) {
+      await store.markCleanupFailed(row.id, 'tunnel_name_mismatch')
+      continue
+    }
+
+    let tunnelId = row.tunnel_id
     let cleaned = true
-    if (row.dns_record_id) {
+    try {
+      if (tunnelId) {
+        const tunnel = await cf.getTunnel(tunnelId)
+        if (!tunnel) {
+          tunnelId = null
+        }
+        else if (tunnel.name !== expectedName) {
+          await store.markCleanupFailed(row.id, 'tunnel_name_mismatch')
+          continue
+        }
+      }
+      else {
+        tunnelId = await cf.findTunnelByName(expectedName)
+        if (tunnelId) {
+          await store.attachTunnelId(row.id, tunnelId)
+        }
+      }
+    }
+    catch {
+      cleaned = false
+    }
+
+    if (cleaned && row.dns_record_id) {
       const zoneId = row.zone_id ?? env.CF_ZONE_ID
       if (zoneId) {
         try {
@@ -435,9 +532,9 @@ export async function handleScheduled(
         cleaned = false
       }
     }
-    if (cleaned) {
+    if (cleaned && tunnelId) {
       try {
-        await cf.deleteTunnel(row.tunnel_id)
+        await cf.deleteTunnel(tunnelId)
       }
       catch {
         cleaned = false

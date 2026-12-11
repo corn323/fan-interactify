@@ -18,6 +18,10 @@ export function preloadFile(): string {
   return path.join(__dirname, 'preload.js')
 }
 
+export function turnstilePreloadFile(): string {
+  return path.join(__dirname, 'turnstilePreload.js')
+}
+
 export function audienceDir(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, 'public')

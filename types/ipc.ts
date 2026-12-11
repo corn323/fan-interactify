@@ -103,6 +103,7 @@ export const IPC_CHANNELS = {
   windowClose: 'window:close',
   windowIsMaximized: 'window:is-maximized',
   openExternal: 'app:open-external',
+  turnstileToken: 'turnstile:token',
   stateEvent: 'event:state',
   liveEvent: 'event:live',
   themeEvent: 'event:theme',

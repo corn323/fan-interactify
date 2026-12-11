@@ -11,6 +11,7 @@ import { LiveState } from '../electron/services/liveState'
 import { createLocalServer } from '../electron/services/localServer'
 import { SessionToken } from '../electron/services/sessionToken'
 import { WavingItemStore } from '../electron/services/wavingItemStore'
+import { TURNSTILE_TEST_SITE_KEY } from '../types/managedTunnel'
 import { DEFAULT_WAVING_ITEM } from '../types/settings'
 
 const silentLogger = {
@@ -100,6 +101,31 @@ describe('local OBS server QR', () => {
       errorCorrectionLevel: 'M',
       color: { dark: '#0b1220', light: '#ffffff' },
     }))
+  })
+
+  it('serves the turnstile page only from loopback with a strict CSP', async () => {
+    const { port } = await startServer()
+    const requestId = 'a'.repeat(32)
+    const pageUrl = `http://127.0.0.1:${port}/turnstile?request=${requestId}&sitekey=${TURNSTILE_TEST_SITE_KEY}`
+
+    const response = await fetch(pageUrl)
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain(TURNSTILE_TEST_SITE_KEY)
+    expect(html).toContain('data-action="managed_tunnel"')
+    expect(response.headers.get('content-security-policy')).toContain('https://challenges.cloudflare.com')
+
+    const script = await fetch(`http://127.0.0.1:${port}/turnstile.js`)
+    expect(script.status).toBe(200)
+    expect(await script.text()).toContain('turnstileBridge.submit')
+
+    const invalid = await fetch(`http://127.0.0.1:${port}/turnstile?request=bad&sitekey=${TURNSTILE_TEST_SITE_KEY}`)
+    expect(invalid.status).toBe(400)
+
+    const forwarded = await fetch(pageUrl, {
+      headers: { 'x-forwarded-for': '203.0.113.1' },
+    })
+    expect(forwarded.status).toBe(404)
   })
 
   it('broadcasts a changed URL once to OBS and keeps it after reconnect', async () => {

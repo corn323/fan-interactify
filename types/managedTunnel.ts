@@ -8,6 +8,20 @@ export const VIEWER_COUNT_WARNING = 180
 
 export const MANAGED_TUNNEL_API_PREFIX = '/v1'
 
+export const MANAGED_TUNNEL_TURNSTILE_ACTION = 'managed_tunnel'
+
+export const TURNSTILE_TEST_SITE_KEY = '1x00000000000000000000AA'
+
+export const TURNSTILE_REQUEST_ID_PATTERN = /^[a-f0-9]{32}$/
+
+export function isValidTurnstileToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 2_048
+}
+
+export interface TurnstileTokenProvider {
+  acquireToken: () => Promise<string>
+}
+
 export interface ManagedTunnelSession {
   id: string
   hostname: string

@@ -1,10 +1,11 @@
 import type { Buffer } from 'node:buffer'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
-import type { ManagedTunnelSessionCreated } from '../../types/managedTunnel'
+import type { ManagedTunnelSessionCreated, TurnstileTokenProvider } from '../../types/managedTunnel'
 import type { TunnelController, TunnelStateUpdate } from './tunnel'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import process from 'node:process'
+import { isValidTurnstileToken } from '../../types/managedTunnel'
 import { killProcessTree } from './tunnel'
 
 export const MANAGED_TUNNEL_WORKER_URL_ENV = 'FAN_INTERACTIFY_MANAGED_TUNNEL_URL'
@@ -53,6 +54,8 @@ export type ManagedTunnelErrorCode
     | 'network'
     | 'rate_limited'
     | 'service_unavailable'
+    | 'turnstile'
+    | 'turnstile_expired'
     | 'unauthorized'
     | 'unknown'
 
@@ -67,7 +70,7 @@ export class ManagedTunnelApiError extends Error {
 }
 
 export interface ManagedTunnelClient {
-  createSession: () => Promise<ManagedTunnelSessionCreated>
+  createSession: (options?: { turnstileToken?: string }) => Promise<ManagedTunnelSessionCreated>
   deleteSession: (id: string, secret: string) => Promise<void>
 }
 
@@ -99,6 +102,7 @@ const SERVER_ERROR_MESSAGES: Record<string, string> = {
   rate_limited: '管理服務忙碌中，請稍後再試。',
   worker_budget_exhausted: '管理服務今日請求額度已用完，請改用一般模式。',
   turnstile_failed: '人機驗證失敗，請重新嘗試。',
+  turnstile_expired: '人機驗證已過期，請重新嘗試。',
   cleanup_failed: '遠端資源暫時無法刪除，會在到期後自動清理。',
   not_configured: '管理服務尚未完成設定。',
 }
@@ -117,6 +121,12 @@ function apiError(status: number, payload?: unknown): ManagedTunnelApiError {
   const serverMessage = serverCode
     ? SERVER_ERROR_MESSAGES[serverCode]
     : undefined
+  if (serverCode === 'turnstile_expired') {
+    return new ManagedTunnelApiError('turnstile_expired', serverMessage ?? '人機驗證已過期，請重新嘗試。')
+  }
+  if (serverCode === 'turnstile_failed') {
+    return new ManagedTunnelApiError('turnstile', serverMessage ?? '人機驗證失敗，請重新嘗試。')
+  }
   if (serverMessage) {
     if (status === 429) {
       return new ManagedTunnelApiError('rate_limited', serverMessage)
@@ -177,11 +187,14 @@ export function createManagedTunnelClient(options: ManagedTunnelClientOptions): 
   }
 
   return {
-    async createSession() {
+    async createSession(options = {}) {
+      const turnstileToken = options.turnstileToken
       const response = await request(`${API_PREFIX}/sessions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(turnstileToken
+          ? { turnstileToken }
+          : {}),
       })
       const payload = await readJson(response)
       if (!response.ok) {
@@ -233,6 +246,7 @@ interface ActiveManagedSession {
 export interface ManagedTunnelManagerOptions {
   binaryPath: string
   client: ManagedTunnelClient
+  turnstile?: TurnstileTokenProvider
   onState: (update: TunnelStateUpdate) => void
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -342,21 +356,63 @@ export class ManagedTunnelManager implements TunnelController {
   }
 
   private async openSession(): Promise<void> {
-    let created: ManagedTunnelSessionCreated
-    try {
-      created = await this.options.client.createSession()
-    }
-    catch (error) {
-      if (!this.desired) {
+    let created: ManagedTunnelSessionCreated | null = null
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      let turnstileToken: string | undefined
+      if (this.options.turnstile) {
+        try {
+          turnstileToken = await this.options.turnstile.acquireToken()
+        }
+        catch (error) {
+          if (!this.desired) {
+            return
+          }
+          this.desired = false
+          this.emit('error', null, error instanceof Error
+            ? error.message
+            : '人機驗證未完成，請重新嘗試。')
+          return
+        }
+        if (!this.desired) {
+          return
+        }
+        if (!isValidTurnstileToken(turnstileToken)) {
+          this.desired = false
+          this.emit('error', null, '人機驗證未完成，請重新嘗試。')
+          return
+        }
+      }
+
+      try {
+        created = await this.options.client.createSession(turnstileToken
+          ? { turnstileToken }
+          : {})
+        break
+      }
+      catch (error) {
+        const retry = attempt === 1
+          && error instanceof ManagedTunnelApiError
+          && error.code === 'turnstile_expired'
+        if (retry) {
+          continue
+        }
+        if (!this.desired) {
+          return
+        }
+        this.desired = false
+        this.options.logger.error('高人數 Tunnel 建立失敗', {
+          code: error instanceof ManagedTunnelApiError
+            ? error.code
+            : 'unknown',
+        })
+        this.emit('error', null, safeErrorMessage(error))
         return
       }
+    }
+
+    if (!created) {
       this.desired = false
-      this.options.logger.error('高人數 Tunnel 建立失敗', {
-        code: error instanceof ManagedTunnelApiError
-          ? error.code
-          : 'unknown',
-      })
-      this.emit('error', null, safeErrorMessage(error))
+      this.emit('error', null, '無法建立高人數連線，請稍後再試。')
       return
     }
 

@@ -39,5 +39,6 @@ export interface Env {
   CF_ZONE_ID?: string
   IP_HASH_SALT?: string
   TURNSTILE_SECRET?: string
+  TURNSTILE_EXPECTED_HOSTNAME?: string
   ORIGIN_SERVICE?: string
 }

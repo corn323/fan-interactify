@@ -260,8 +260,33 @@ export class CloudflareApi {
     return Number.POSITIVE_INFINITY
   }
 
+  async getTunnel(tunnelId: string): Promise<{ id: string, name: string } | null> {
+    try {
+      const payload = await this.request<{ id?: string, name?: string }>(
+        `/accounts/${encodeURIComponent(this.accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}`,
+      )
+      if (!payload.result?.id || !payload.result.name) {
+        return null
+      }
+      return { id: payload.result.id, name: payload.result.name }
+    }
+    catch (error) {
+      if (error instanceof CloudflareApiError && error.status === 404) {
+        return null
+      }
+      throw error
+    }
+  }
+
   async resolveZoneId(baseDomain: string, configuredZoneId?: string): Promise<string> {
     if (configuredZoneId) {
+      const payload = await this.request<{ id?: string, name?: string }>(
+        `/zones/${encodeURIComponent(configuredZoneId)}`,
+      )
+      const zoneName = payload.result?.name
+      if (!zoneName || !domainMatchesZone(baseDomain, zoneName)) {
+        throw new CloudflareApiError(400, 'zone_mismatch')
+      }
       return configuredZoneId
     }
     const labels = baseDomain.split('.')
@@ -277,4 +302,8 @@ export class CloudflareApi {
     }
     throw new CloudflareApiError(404, 'zone_not_found')
   }
+}
+
+function domainMatchesZone(domain: string, zoneName: string): boolean {
+  return domain === zoneName || domain.endsWith(`.${zoneName}`)
 }

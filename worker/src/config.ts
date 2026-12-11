@@ -18,7 +18,7 @@ export const LIMITS: TunnelLimits = {
   accountTunnelSafetyLimit: 900,
   createRatePerHour: 10,
   requestRatePerMinute: 60,
-  cleanupBatch: 20,
+  cleanupBatch: 5,
   cleanupMaxAttempts: 5,
 }
 

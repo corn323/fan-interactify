@@ -1,6 +1,6 @@
 import type { Buffer } from 'node:buffer'
 import type { AppRuntimeState, ServiceState, TunnelState } from '../../types/ipc'
-import type { TunnelMode } from '../../types/managedTunnel'
+import type { TunnelMode, TurnstileTokenProvider } from '../../types/managedTunnel'
 import type { PublicSettings, RendererWavingItemAsset, SettingsPatch } from '../../types/settings'
 import type { ShortUrlState } from '../../types/shortUrl'
 import type { AppDatabase } from './database'
@@ -574,6 +574,7 @@ export function createAppService(input: {
   mockTunnel?: boolean
   cloudflaredPath: string
   managedTunnelWorkerUrl?: string | null
+  turnstileTokenProvider?: TurnstileTokenProvider | null
   shortUrlCreate?: (target: string) => Promise<CreatedShortUrl>
   logger: AppServiceOptions['logger']
 }): AppService {
@@ -633,6 +634,7 @@ export function createAppService(input: {
       ? new ManagedTunnelManager({
           binaryPath: input.cloudflaredPath,
           client: createManagedTunnelClient({ workerUrl: input.managedTunnelWorkerUrl }),
+          turnstile: input.turnstileTokenProvider ?? undefined,
           logger: input.logger,
           onState: update => appService?.handleTunnelUpdate(update, 'managed'),
         })

@@ -4,7 +4,8 @@ export type SessionStatus = 'provisioning' | 'active' | 'deleting' | 'cleanup_pe
 
 export interface TunnelSessionRow {
   id: string
-  tunnel_id: string
+  tunnel_id: string | null
+  tunnel_name: string
   hostname: string
   dns_record_id: string | null
   zone_id: string | null
@@ -19,7 +20,7 @@ export interface TunnelSessionRow {
 
 export interface NewSessionRow {
   id: string
-  tunnelId: string
+  tunnelName: string
   hostname: string
   secretHash: string
   createdAt: number
@@ -83,10 +84,18 @@ export class SessionStore {
   async insertProvisioning(row: NewSessionRow): Promise<void> {
     await this.db.prepare(`
       INSERT INTO sessions (
-        id, tunnel_id, hostname, dns_record_id, zone_id, secret_hash, status,
+        id, tunnel_id, tunnel_name, hostname, dns_record_id, zone_id, secret_hash, status,
         created_at, expires_at, deleted_at, delete_attempts, last_error
-      ) VALUES (?1, ?2, ?3, NULL, NULL, ?4, 'provisioning', ?5, ?6, NULL, 0, NULL)
-    `).bind(row.id, row.tunnelId, row.hostname, row.secretHash, row.createdAt, row.expiresAt).run()
+      ) VALUES (?1, NULL, ?2, ?3, NULL, NULL, ?4, 'provisioning', ?5, ?6, NULL, 0, NULL)
+    `).bind(row.id, row.tunnelName, row.hostname, row.secretHash, row.createdAt, row.expiresAt).run()
+  }
+
+  async attachTunnelId(id: string, tunnelId: string): Promise<boolean> {
+    const result = await this.db.prepare(`
+      UPDATE sessions SET tunnel_id = ?1
+      WHERE id = ?2 AND status = 'provisioning' AND tunnel_id IS NULL
+    `).bind(tunnelId, id).run()
+    return result.meta.changes > 0
   }
 
   async activateSession(id: string, zoneId: string, dnsRecordId: string, expiresAt: number): Promise<void> {
@@ -98,7 +107,7 @@ export class SessionStore {
 
   async getSession(id: string): Promise<TunnelSessionRow | null> {
     return this.db.prepare(`
-      SELECT id, tunnel_id, hostname, dns_record_id, zone_id, secret_hash, status,
+      SELECT id, tunnel_id, tunnel_name, hostname, dns_record_id, zone_id, secret_hash, status,
         created_at, expires_at, deleted_at, delete_attempts, last_error
       FROM sessions WHERE id = ?1
     `).bind(id).first<TunnelSessionRow>()
@@ -142,7 +151,7 @@ export class SessionStore {
 
   async listForCleanup(now: number, staleBefore: number, limit: number): Promise<TunnelSessionRow[]> {
     const result = await this.db.prepare(`
-      SELECT id, tunnel_id, hostname, dns_record_id, zone_id, secret_hash, status,
+      SELECT id, tunnel_id, tunnel_name, hostname, dns_record_id, zone_id, secret_hash, status,
         created_at, expires_at, deleted_at, delete_attempts, last_error
       FROM sessions
       WHERE (status = 'active' AND expires_at <= ?1)

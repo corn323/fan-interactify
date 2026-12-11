@@ -5,8 +5,12 @@ import type { FakeD1 } from './fakeD1'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { MANAGED_TUNNEL_TURNSTILE_ACTION } from '../../types/managedTunnel'
 import { LIMITS } from '../../worker/src/config'
 import { createFakeD1 } from './fakeD1'
+
+export const TEST_TURNSTILE_SECRET = '1x0000000000000000000000000000000AA'
+export const TEST_IP_HASH_SALT = 'unit-test-salt-0123456789abcdefABCDEF'
 
 export interface RecordedCall {
   method: string
@@ -32,6 +36,7 @@ export interface FakeCloudflare {
   tunnels: Map<string, FakeTunnel>
   dns: Map<string, FakeDnsRecord>
   totalTunnels: number | null
+  zoneName: string
   failDnsCreate: number
   failTunnelCreate: number
   failTunnelCreateAfterCreate: number
@@ -39,6 +44,12 @@ export interface FakeCloudflare {
   rateLimitTunnelCreate: number
   failDnsDelete: number
   failTunnelDelete: number
+  turnstileHostname: string
+  turnstileAction: string
+  turnstileResponse: Record<string, unknown> | null
+  turnstileSecrets: string[]
+  turnstileTokens: string[]
+  usedTurnstileTokens: Set<string>
 }
 
 export function createFakeCloudflare(): FakeCloudflare {
@@ -49,6 +60,7 @@ export function createFakeCloudflare(): FakeCloudflare {
     tunnels: new Map(),
     dns: new Map(),
     totalTunnels: null,
+    zoneName: 'tunnel.test',
     failDnsCreate: 0,
     failTunnelCreate: 0,
     failTunnelCreateAfterCreate: 0,
@@ -56,6 +68,12 @@ export function createFakeCloudflare(): FakeCloudflare {
     rateLimitTunnelCreate: 0,
     failDnsDelete: 0,
     failTunnelDelete: 0,
+    turnstileHostname: '127.0.0.1',
+    turnstileAction: MANAGED_TUNNEL_TURNSTILE_ACTION,
+    turnstileResponse: null,
+    turnstileSecrets: [],
+    turnstileTokens: [],
+    usedTurnstileTokens: new Set(),
     fetchImpl: async () => new Response('{}', { status: 404 }),
   }
 
@@ -82,6 +100,54 @@ export function createFakeCloudflare(): FakeCloudflare {
         : input.url)
     const method = (init?.method ?? 'GET').toUpperCase()
     const requestPath = url.pathname
+
+    if (url.origin === 'https://challenges.cloudflare.com' && requestPath === '/turnstile/v0/siteverify') {
+      const form = new URLSearchParams(typeof init?.body === 'string'
+        ? init.body
+        : '')
+      const secret = form.get('secret') ?? ''
+      const token = form.get('response') ?? ''
+      cf.turnstileSecrets.push(secret)
+      cf.turnstileTokens.push(token)
+      if (cf.turnstileResponse) {
+        return new Response(JSON.stringify(cf.turnstileResponse), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (!token) {
+        return new Response(JSON.stringify({
+          'success': false,
+          'error-codes': ['missing-input-response'],
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (cf.usedTurnstileTokens.has(token)) {
+        return new Response(JSON.stringify({
+          'success': false,
+          'error-codes': ['timeout-or-duplicate'],
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      cf.usedTurnstileTokens.add(token)
+      const payload = secret === TEST_TURNSTILE_SECRET
+        ? { 'success': true, 'hostname': 'example.com', 'error-codes': [] }
+        : {
+            'success': true,
+            'hostname': cf.turnstileHostname,
+            'action': cf.turnstileAction,
+            'error-codes': [],
+          }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
     const body = typeof init?.body === 'string'
       ? JSON.parse(init.body) as unknown
       : null
@@ -116,6 +182,18 @@ export function createFakeCloudflare(): FakeCloudflare {
       return envelope({ id, token: `token-${id}` })
     }
 
+    if (requestPath === '/client/v4/zones/zone' && method === 'GET') {
+      return envelope({ id: 'zone', name: cf.zoneName })
+    }
+    if (requestPath === '/client/v4/zones' && method === 'GET') {
+      const name = url.searchParams.get('name')
+      return envelope(name === cf.zoneName
+        ? [
+            { id: 'zone', name: cf.zoneName },
+          ]
+        : [])
+    }
+
     const tokenMatch = /^\/client\/v4\/accounts\/account\/cfd_tunnel\/([^/]+)\/token$/.exec(requestPath)
     if (tokenMatch?.[1] && method === 'GET') {
       return envelope(`token-${tokenMatch[1]}`)
@@ -130,6 +208,11 @@ export function createFakeCloudflare(): FakeCloudflare {
       return envelope({})
     }
 
+    if (requestPath === '/client/v4/zones/zone/dns_records' && method === 'GET') {
+      return envelope([
+        ...cf.dns.values(),
+      ])
+    }
     if (requestPath === '/client/v4/zones/zone/dns_records' && method === 'POST') {
       if (cf.failDnsCreate > 0) {
         cf.failDnsCreate -= 1
@@ -155,17 +238,23 @@ export function createFakeCloudflare(): FakeCloudflare {
       return envelope({ id: dnsDeleteMatch[1] })
     }
 
-    const tunnelDeleteMatch = /^\/client\/v4\/accounts\/account\/cfd_tunnel\/([^/]+)$/.exec(requestPath)
-    if (tunnelDeleteMatch?.[1] && method === 'DELETE') {
+    const tunnelDetailMatch = /^\/client\/v4\/accounts\/account\/cfd_tunnel\/([^/]+)$/.exec(requestPath)
+    if (tunnelDetailMatch?.[1] && method === 'GET') {
+      const tunnel = cf.tunnels.get(tunnelDetailMatch[1])
+      return tunnel
+        ? envelope({ id: tunnel.id, name: tunnel.name })
+        : new Response('{}', { status: 404 })
+    }
+    if (tunnelDetailMatch?.[1] && method === 'DELETE') {
       if (cf.failTunnelDelete > 0) {
         cf.failTunnelDelete -= 1
         return new Response('{}', { status: 500 })
       }
-      if (!cf.tunnels.has(tunnelDeleteMatch[1])) {
+      if (!cf.tunnels.has(tunnelDetailMatch[1])) {
         return new Response('{}', { status: 404 })
       }
-      cf.tunnels.delete(tunnelDeleteMatch[1])
-      return envelope({ id: tunnelDeleteMatch[1] })
+      cf.tunnels.delete(tunnelDetailMatch[1])
+      return envelope({ id: tunnelDetailMatch[1] })
     }
 
     return new Response('{}', { status: 404 })
@@ -188,17 +277,24 @@ export interface WorkerHarness {
   db: FakeD1
   now: () => number
   setNow: (value: number) => void
+  nextTurnstileToken: () => string
   close: () => void
 }
 
-export function createWorkerHarness(overrides: Partial<TunnelLimits> = {}): WorkerHarness {
+export function createWorkerHarness(
+  overrides: Partial<TunnelLimits> = {},
+  envOverrides: Partial<Env> = {},
+): WorkerHarness {
   const db = createFakeD1()
-  const migration = fs.readFileSync(
-    path.join(process.cwd(), 'worker', 'migrations', '0001_init.sql'),
-    'utf8',
-  )
-  db.exec(migration)
+  const migrationDir = path.join(process.cwd(), 'worker', 'migrations')
+  const migrations = fs.readdirSync(migrationDir)
+    .filter(file => file.endsWith('.sql'))
+    .sort()
+  for (const migration of migrations) {
+    db.exec(fs.readFileSync(path.join(migrationDir, migration), 'utf8'))
+  }
   let current = Date.UTC(2026, 0, 15, 12, 0, 0)
+  let turnstileSequence = 0
   const cf = createFakeCloudflare()
   const limits: TunnelLimits = {
     ...LIMITS,
@@ -210,7 +306,10 @@ export function createWorkerHarness(overrides: Partial<TunnelLimits> = {}): Work
     CF_ACCOUNT_ID: 'account',
     TUNNEL_BASE_DOMAIN: 'tunnel.test',
     CF_ZONE_ID: 'zone',
-    IP_HASH_SALT: 'test-salt',
+    IP_HASH_SALT: TEST_IP_HASH_SALT,
+    TURNSTILE_SECRET: TEST_TURNSTILE_SECRET,
+    TURNSTILE_EXPECTED_HOSTNAME: '127.0.0.1',
+    ...envOverrides,
   }
   const deps: AppDependencies = {
     fetchImpl: cf.fetchImpl,
@@ -228,6 +327,10 @@ export function createWorkerHarness(overrides: Partial<TunnelLimits> = {}): Work
     now: () => current,
     setNow: (value) => {
       current = value
+    },
+    nextTurnstileToken: () => {
+      turnstileSequence += 1
+      return `turnstile-token-${turnstileSequence}`
     },
     close: () => db.close(),
   }

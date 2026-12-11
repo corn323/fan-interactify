@@ -1,6 +1,6 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import type { TunnelStateUpdate } from '../electron/services/tunnel'
-import type { ManagedTunnelSessionCreated } from '../types/managedTunnel'
+import type { ManagedTunnelSessionCreated, TurnstileTokenProvider } from '../types/managedTunnel'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
@@ -63,6 +63,7 @@ function createManager(options: {
   fetchImpl?: typeof fetch
   createImpl?: () => Promise<ManagedTunnelSessionCreated>
   deleteImpl?: (id: string, secret: string) => Promise<void>
+  turnstile?: TurnstileTokenProvider
 } = {}): ManagerHarness {
   const child = new FakeChild()
   const states: TunnelStateUpdate[] = []
@@ -82,6 +83,7 @@ function createManager(options: {
   const manager = new ManagedTunnelManager({
     binaryPath: process.execPath,
     client: { createSession, deleteSession },
+    turnstile: options.turnstile,
     onState: update => states.push(update),
     logger,
     spawnProcess: spawn as never,

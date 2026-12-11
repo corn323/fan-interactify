@@ -37,4 +37,12 @@ await build({
   outfile: path.join(outDir, 'preload.js'),
 })
 
+await build({
+  ...shared,
+  entryPoints: [
+    path.join(root, 'electron', 'turnstilePreload.ts'),
+  ],
+  outfile: path.join(outDir, 'turnstilePreload.js'),
+})
+
 console.log('Electron main/preload built into dist-electron')

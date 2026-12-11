@@ -8,6 +8,7 @@ import path from 'node:path'
 import express from 'express'
 import QRCode from 'qrcode'
 import { WebSocket, WebSocketServer } from 'ws'
+import { MANAGED_TUNNEL_TURNSTILE_ACTION } from '../../types/managedTunnel'
 import { applySecurityHeaders, loopbackOriginAllowed } from './httpUtils'
 import { buildJoinUrl } from './joinUrl'
 
@@ -123,6 +124,45 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
   }
 
   app.use(applySecurityHeaders)
+
+  app.get('/turnstile', (req, res) => {
+    if (!isLocalDevRequest(req)) {
+      res.status(404).type('text/plain').send('Not found')
+      return
+    }
+    const requestId = typeof req.query.request === 'string'
+      ? req.query.request
+      : ''
+    const siteKey = typeof req.query.sitekey === 'string'
+      ? req.query.sitekey
+      : ''
+    if (!/^[a-f0-9]{32}$/.test(requestId) || !/^[\w-]{10,100}$/.test(siteKey)) {
+      res.status(400).type('text/plain').send('Invalid verification request')
+      return
+    }
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Content-Security-Policy', [
+      'default-src \'none\'',
+      'script-src \'self\' https://challenges.cloudflare.com',
+      'style-src \'self\' \'unsafe-inline\'',
+      'img-src \'self\' data:',
+      'frame-src https://challenges.cloudflare.com',
+      'connect-src \'self\' https://challenges.cloudflare.com',
+      'base-uri \'none\'',
+      'form-action \'none\'',
+      'frame-ancestors \'none\'',
+    ].join('; '))
+    res.type('html').send(renderTurnstilePage(siteKey))
+  })
+
+  app.get('/turnstile.js', (req, res) => {
+    if (!isLocalDevRequest(req)) {
+      res.status(404).type('text/plain').send('Not found')
+      return
+    }
+    res.setHeader('Cache-Control', 'no-store')
+    res.type('application/javascript').send(turnstileClientScript())
+  })
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -347,4 +387,72 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
       httpServer.closeAllConnections?.()
     }),
   }
+}
+
+function turnstileClientScript(): string {
+  return `(() => {
+  const requestId = new URLSearchParams(location.search).get('request') || ''
+  const statusEl = document.getElementById('status')
+  const setStatus = (text) => {
+    if (statusEl) {
+      statusEl.textContent = text
+    }
+  }
+  window.onTurnstileToken = (token) => {
+    if (!window.turnstileBridge || typeof window.turnstileBridge.submit !== 'function') {
+      setStatus('請從 Fan-Interactify 開啟此頁面。')
+      return
+    }
+    setStatus('驗證完成，正在關閉…')
+    window.turnstileBridge.submit(requestId, token)
+  }
+  window.onTurnstileError = () => {
+    setStatus('驗證失敗，請關閉後重新嘗試。')
+  }
+  window.onTurnstileExpired = () => {
+    setStatus('驗證已過期，請重新完成驗證。')
+    try {
+      window.turnstile.reset()
+    }
+    catch {
+      // The widget may not be ready yet.
+    }
+  }
+})()`
+}
+
+function renderTurnstilePage(siteKey: string): string {
+  return `<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fan-Interactify・人機驗證</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; padding: 24px; font-family: "Segoe UI", "Microsoft JhengHei", sans-serif; background: #f7f1f0; color: #463a3e; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0 0 18px; font-size: 13px; line-height: 1.6; color: #6b585f; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #292326; color: #eee5e7; }
+      p { color: #d3c4c8; }
+    }
+  </style>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+</head>
+<body>
+  <h1>人機驗證</h1>
+  <p id="status">正在確認你是真人，請稍候…</p>
+  <div
+    class="cf-turnstile"
+    data-sitekey="${siteKey}"
+    data-action="${MANAGED_TUNNEL_TURNSTILE_ACTION}"
+    data-callback="onTurnstileToken"
+    data-error-callback="onTurnstileError"
+    data-expired-callback="onTurnstileExpired"
+    data-theme="auto"
+  ></div>
+  <script src="/turnstile.js"></script>
+</body>
+</html>`
 }
