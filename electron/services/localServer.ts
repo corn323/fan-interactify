@@ -9,6 +9,7 @@ import express from 'express'
 import QRCode from 'qrcode'
 import { WebSocket, WebSocketServer } from 'ws'
 import { applySecurityHeaders, loopbackOriginAllowed } from './httpUtils'
+import { buildJoinUrl } from './joinUrl'
 
 export interface LocalServerOptions {
   port: number
@@ -55,18 +56,7 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
   let lastSnapshot: LiveSnapshot = options.liveState.snapshot()
 
   function joinUrl(): string | null {
-    const token = options.sessionToken.current()
-    if (!publicUrl || !token) {
-      return null
-    }
-    try {
-      const url = new URL(publicUrl)
-      url.searchParams.set('t', token)
-      return url.toString()
-    }
-    catch {
-      return null
-    }
+    return buildJoinUrl(publicUrl, options.sessionToken.current())
   }
 
   function isLocalDevRequest(req: Request): boolean {
@@ -96,8 +86,14 @@ export function createLocalServer(options: LocalServerOptions): LocalServer {
   }
 
   function send(socket: WebSocket, payload: unknown): void {
-    if (socket.readyState === WebSocket.OPEN) {
+    if (socket.readyState !== WebSocket.OPEN) {
+      return
+    }
+    try {
       socket.send(JSON.stringify(payload))
+    }
+    catch {
+      socket.terminate()
     }
   }
 

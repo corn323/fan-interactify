@@ -24,6 +24,7 @@ import {
 } from './paths'
 import { createAppService } from './services/appService'
 import { openDatabase } from './services/database'
+import { resolveManagedTunnelWorkerUrl } from './services/managedTunnel'
 import { SettingsStore } from './services/settings'
 import { createTrayController } from './tray'
 import { createMainWindow, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from './window'
@@ -289,6 +290,7 @@ async function bootstrap(): Promise<void> {
     devMode: !app.isPackaged,
     mockTunnel: process.env.NODE_ENV === 'test' && process.env.FAN_INTERACTIFY_MOCK_TUNNEL === '1',
     cloudflaredPath: cloudflaredBinary(),
+    managedTunnelWorkerUrl: resolveManagedTunnelWorkerUrl(),
     logger,
   })
 

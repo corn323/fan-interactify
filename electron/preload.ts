@@ -31,6 +31,7 @@ const bridge: BridgeApi = {
   tunnel: {
     start: () => invoke(IPC_CHANNELS.tunnelStart),
     restart: () => invoke(IPC_CHANNELS.tunnelRestart),
+    setMode: mode => invoke(IPC_CHANNELS.tunnelSetMode, mode),
   },
   devices: {
     clear: () => invoke(IPC_CHANNELS.devicesClear),

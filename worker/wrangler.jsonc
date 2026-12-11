@@ -1,0 +1,23 @@
+{
+  "name": "fan-interactify-tunnel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "fan-interactify-tunnel",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
+  "vars": {
+    "TUNNEL_BASE_DOMAIN": "tunnel.example.com",
+    "ORIGIN_SERVICE": "http://127.0.0.1:3001"
+  }
+}

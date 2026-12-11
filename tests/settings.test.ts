@@ -9,7 +9,7 @@ describe('settingsStore', () => {
     const store = new SettingsStore(db)
     await store.initialize()
 
-    expect(store.getPublic()).toEqual({ theme: 'system', wavingItem: DEFAULT_WAVING_ITEM })
+    expect(store.getPublic()).toEqual({ theme: 'system', wavingItem: DEFAULT_WAVING_ITEM, tunnelMode: 'quick' })
 
     await store.save({ theme: 'dark' })
     expect(store.getPublic()).toMatchObject({ theme: 'dark' })
@@ -40,7 +40,22 @@ describe('settingsStore', () => {
     expect(JSON.parse(db.getSetting('app.settings')!)).toEqual({
       theme: 'dark',
       wavingItem: DEFAULT_WAVING_ITEM,
+      tunnelMode: 'quick',
     })
+    db.close()
+  })
+
+  it('persists the tunnel mode choice', async () => {
+    const db = openDatabase({ file: ':memory:' })
+    const store = new SettingsStore(db)
+    await store.initialize()
+
+    await store.save({ tunnelMode: 'managed' })
+    expect(store.getPublic().tunnelMode).toBe('managed')
+
+    const reloaded = new SettingsStore(db)
+    await reloaded.initialize()
+    expect(reloaded.get().tunnelMode).toBe('managed')
     db.close()
   })
 
@@ -71,7 +86,7 @@ describe('settingsStore', () => {
     const store = new SettingsStore(db)
     await store.initialize()
 
-    expect(store.getPublic()).toEqual({ theme: 'light', wavingItem: DEFAULT_WAVING_ITEM })
+    expect(store.getPublic()).toEqual({ theme: 'light', wavingItem: DEFAULT_WAVING_ITEM, tunnelMode: 'quick' })
     db.close()
   })
 

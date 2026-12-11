@@ -3,8 +3,10 @@ import type { PublicServer } from '../electron/services/publicServer'
 import type { CreatedShortUrl } from '../electron/services/shortUrl'
 import type { TunnelController } from '../electron/services/tunnel'
 import type { AppRuntimeState } from '../types/ipc'
+import type { TunnelMode } from '../types/managedTunnel'
 import os from 'node:os'
 import path from 'node:path'
+import QRCode from 'qrcode'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppService } from '../electron/services/appService'
 import { openDatabase } from '../electron/services/database'
@@ -21,9 +23,15 @@ const silentLogger = {
 }
 
 class FakeTunnel implements TunnelController {
+  readonly mode: TunnelMode
   startCount = 0
   stopCount = 0
   url: string | null = null
+  lastPort = 0
+
+  constructor(mode: TunnelMode = 'quick') {
+    this.mode = mode
+  }
 
   async start(port: number): Promise<void> {
     this.startCount += 1
@@ -38,13 +46,12 @@ class FakeTunnel implements TunnelController {
     this.stopCount += 1
     this.url = null
   }
-
-  lastPort = 0
 }
 
 interface Harness {
   service: AppService
   tunnel: FakeTunnel
+  managedTunnel: FakeTunnel
   localServer: LocalServer
   publicServer: PublicServer
   session: SessionToken
@@ -62,7 +69,8 @@ async function createHarness(options: {
   await settings.initialize()
 
   const session = new SessionToken()
-  const tunnel = new FakeTunnel()
+  const tunnel = new FakeTunnel('quick')
+  const managedTunnel = new FakeTunnel('managed')
   let publicUrl: string | null = null
   let localRunning = false
   let publicRunning = false
@@ -101,6 +109,7 @@ async function createHarness(options: {
     stop: async () => {
       publicRunning = false
     },
+    notifyReconnect: () => 0,
     isRunning: () => publicRunning,
   }
 
@@ -122,6 +131,7 @@ async function createHarness(options: {
     localServer,
     sessionToken: session,
     tunnel,
+    managedTunnel,
     shortUrl,
     wavingItems,
     db,
@@ -133,6 +143,7 @@ async function createHarness(options: {
   return {
     service,
     tunnel,
+    managedTunnel,
     localServer,
     publicServer,
     session,
@@ -204,11 +215,20 @@ describe('appService lifecycle', () => {
     expect(service.getState().shortUrl.status).toBe('idle')
   })
 
-  it('builds a short URL from the complete join URL and uses it for the QR code', async () => {
+  it('builds a short URL from the complete join URL without regenerating the QR code', async () => {
     const { service, session } = await harness()
     await service.startService()
     online(service, 'https://demo.trycloudflare.com')
     const joinUrl = `https://demo.trycloudflare.com/?t=${session.current()}`
+
+    const qrBefore = await service.getQrCode()
+    expect(qrBefore).toMatch(/^data:image\/png;base64,/)
+    expect(qrBefore).toBe(await QRCode.toDataURL(joinUrl, {
+      width: 512,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#2b2b27', light: '#f7f5ef' },
+    }))
 
     const shortUrl = await service.generateShortUrl()
     expect(shortUrl).toMatchObject({
@@ -217,8 +237,24 @@ describe('appService lifecycle', () => {
       url: SHORT_URL,
     })
 
-    const qr = await service.getQrCode()
-    expect(qr).toMatch(/^data:image\/png;base64,/)
+    expect(await service.getQrCode()).toBe(qrBefore)
+  })
+
+  it('keeps the QR code and session when the short URL API fails', async () => {
+    const { service, session } = await harness({
+      shortUrlCreate: async () => {
+        throw new Error('shortener unavailable')
+      },
+    })
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+    const token = session.current()
+    const qrBefore = await service.getQrCode()
+
+    const shortUrl = await service.generateShortUrl(true)
+    expect(shortUrl.status).toBe('error')
+    expect(await service.getQrCode()).toBe(qrBefore)
+    expect(session.current()).toBe(token)
   })
 
   it('expires the short URL when the tunnel URL changes', async () => {
@@ -295,5 +331,75 @@ describe('appService lifecycle', () => {
     await service.generateShortUrl()
 
     expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the public URL while the tunnel connector reconnects', async () => {
+    const { service, localServer } = await harness()
+    await service.startService()
+    online(service, 'https://demo.trycloudflare.com')
+
+    service.handleTunnelUpdate({
+      status: 'reconnecting',
+      publicUrl: null,
+      error: '正在重新連線',
+    })
+
+    expect(service.getState().tunnel.publicUrl).toBe('https://demo.trycloudflare.com')
+    expect(localServer.getPublicUrl()).toBe('https://demo.trycloudflare.com')
+  })
+
+  it('saves the tunnel mode without starting anything while the service is stopped', async () => {
+    const { service, tunnel, managedTunnel } = await harness()
+
+    await service.setTunnelMode('managed')
+
+    expect(service.getPublicSettings().tunnelMode).toBe('managed')
+    expect(tunnel.startCount).toBe(0)
+    expect(managedTunnel.startCount).toBe(0)
+  })
+
+  it('keeps the old connection until the new named tunnel is online, then switches', async () => {
+    const { service, tunnel, managedTunnel, localServer } = await harness()
+    await service.startService()
+    online(service, 'https://quick.trycloudflare.com')
+
+    const switching = service.setTunnelMode('managed')
+    await vi.waitFor(() => expect(managedTunnel.startCount).toBe(1))
+
+    expect(service.getState().tunnel.publicUrl).toBe('https://quick.trycloudflare.com')
+    expect(localServer.getPublicUrl()).toBe('https://quick.trycloudflare.com')
+
+    service.handleTunnelUpdate({
+      status: 'online',
+      publicUrl: 'https://named.example.com',
+      error: null,
+    }, 'managed')
+    await switching
+
+    expect(service.getState().tunnel.publicUrl).toBe('https://named.example.com')
+    expect(localServer.getPublicUrl()).toBe('https://named.example.com')
+    expect(service.getPublicSettings().tunnelMode).toBe('managed')
+    expect(tunnel.stopCount).toBe(1)
+  })
+
+  it('keeps the old connection when the named tunnel fails to start', async () => {
+    const { service, managedTunnel, localServer } = await harness()
+    await service.startService()
+    online(service, 'https://quick.trycloudflare.com')
+
+    const switching = service.setTunnelMode('managed')
+    await vi.waitFor(() => expect(managedTunnel.startCount).toBe(1))
+
+    service.handleTunnelUpdate({
+      status: 'error',
+      publicUrl: null,
+      error: '新連線失敗',
+    }, 'managed')
+
+    await expect(switching).rejects.toThrow('新連線失敗')
+    expect(service.getState().tunnel.publicUrl).toBe('https://quick.trycloudflare.com')
+    expect(localServer.getPublicUrl()).toBe('https://quick.trycloudflare.com')
+    expect(service.getPublicSettings().tunnelMode).toBe('quick')
+    expect(managedTunnel.stopCount).toBe(1)
   })
 })

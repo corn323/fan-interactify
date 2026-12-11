@@ -22,6 +22,7 @@ const storedWavingItemSchema = z.object({
 export const settingsPatchSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']).optional(),
   wavingItem: wavingItemSchema.optional(),
+  tunnelMode: z.enum(['quick', 'managed']).optional(),
 }).strict()
 
 export interface SettingsStoreOptions {
@@ -29,6 +30,7 @@ export interface SettingsStoreOptions {
 }
 
 const THEMES: readonly ThemeMode[] = ['light', 'dark', 'system']
+const TUNNEL_MODES: readonly StoredSettings['tunnelMode'][] = ['quick', 'managed']
 const SETTINGS_KEY = 'app.settings'
 const LEGACY_LAST_URL_KEY = 'app.lastPublicUrl'
 const LEGACY_NGROK_TOKEN_KEY = 'secrets.ngrokToken'
@@ -37,6 +39,7 @@ export class SettingsStore {
   private settings: StoredSettings = {
     theme: DEFAULT_SETTINGS.theme,
     wavingItem: { ...DEFAULT_WAVING_ITEM },
+    tunnelMode: DEFAULT_SETTINGS.tunnelMode,
   }
 
   private initialized = false
@@ -53,6 +56,7 @@ export class SettingsStore {
     const fallback: StoredSettings = {
       theme: DEFAULT_SETTINGS.theme,
       wavingItem: { ...DEFAULT_WAVING_ITEM },
+      tunnelMode: DEFAULT_SETTINGS.tunnelMode,
     }
     const raw = this.db.getSetting(SETTINGS_KEY)
     if (raw) {
@@ -78,6 +82,7 @@ export class SettingsStore {
     return {
       theme: this.settings.theme,
       wavingItem: { ...this.settings.wavingItem },
+      tunnelMode: this.settings.tunnelMode,
     }
   }
 
@@ -96,6 +101,9 @@ export class SettingsStore {
     if (parsed.data.wavingItem !== undefined) {
       this.settings.wavingItem = { ...parsed.data.wavingItem }
     }
+    if (parsed.data.tunnelMode !== undefined) {
+      this.settings.tunnelMode = parsed.data.tunnelMode
+    }
     this.persist()
     return this.getPublic()
   }
@@ -104,6 +112,7 @@ export class SettingsStore {
     this.settings = {
       theme: DEFAULT_SETTINGS.theme,
       wavingItem: { ...DEFAULT_WAVING_ITEM },
+      tunnelMode: DEFAULT_SETTINGS.tunnelMode,
     }
     this.db.clearSettings()
     this.persist()
@@ -117,6 +126,9 @@ export class SettingsStore {
     const record = value as Record<string, unknown>
     if (THEMES.includes(record.theme as ThemeMode)) {
       target.theme = record.theme as ThemeMode
+    }
+    if (TUNNEL_MODES.includes(record.tunnelMode as StoredSettings['tunnelMode'])) {
+      target.tunnelMode = record.tunnelMode as StoredSettings['tunnelMode']
     }
     const waving = storedWavingItemSchema.safeParse(record.wavingItem)
     if (waving.success) {
@@ -150,6 +162,7 @@ export class SettingsStore {
       JSON.stringify({
         theme: this.settings.theme,
         wavingItem: this.settings.wavingItem,
+        tunnelMode: this.settings.tunnelMode,
       }),
     )
   }

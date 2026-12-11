@@ -11,7 +11,7 @@ export interface MainWindowOptions {
 
 export const INITIAL_ROUTE = '/'
 export const WINDOW_DEFAULT_WIDTH = 1120
-export const WINDOW_DEFAULT_HEIGHT = 650
+export const WINDOW_DEFAULT_HEIGHT = 720
 export const WINDOW_MIN_WIDTH = 1120
 export const WINDOW_MIN_HEIGHT = 650
 

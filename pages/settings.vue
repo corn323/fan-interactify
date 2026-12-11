@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppBridge } from '~/plugins/appBridge'
+import { isTunnelMode, viewerCountNotice } from '~/types/managedTunnel'
 
 useHead({ title: 'Fan-Interactify・設定' })
 
@@ -15,11 +16,13 @@ const {
   tunnelPending,
   publicUrl,
   shortUrl,
+  tunnelMode,
   getJoinUrl,
   startService,
   stopService,
   startTunnel,
   restartTunnel,
+  setTunnelMode,
   generateShortUrl,
 } = useAppBridge()
 
@@ -94,6 +97,32 @@ const shortUrlLabel = computed(() => {
   }
   return '尚未建立'
 })
+
+const viewerNotice = computed(() => {
+  if (tunnelMode.value === 'managed') {
+    return 'none'
+  }
+  return viewerCountNotice(state.value.deviceCount)
+})
+
+const viewerNoticeText = computed(() => {
+  const count = state.value.deviceCount
+  if (viewerNotice.value === 'warning') {
+    return `目前 ${count} 位觀眾在線，Quick Tunnel 可能已接近容量上限，強烈建議切換到高人數模式。`
+  }
+  if (viewerNotice.value === 'recommend') {
+    return `目前 ${count} 位觀眾在線，建議切換到高人數模式以維持連線穩定。`
+  }
+  return `目前 ${count} 位觀眾在線，人數較多時可考慮切換到高人數模式。`
+})
+
+async function onTunnelModeChange(event: Event): Promise<void> {
+  const value = (event.target as HTMLSelectElement).value
+  if (!isTunnelMode(value)) {
+    return
+  }
+  await setTunnelMode(value)
+}
 
 const tipsOpen = ref(false)
 const tipsButton = ref<HTMLButtonElement | null>(null)
@@ -251,6 +280,15 @@ watch(() => route.hash, () => {
           {{ state.deviceCount }} 位觀眾在線
         </li>
       </ul>
+
+      <p
+        v-if="viewerNotice !== 'none'"
+        class="viewer-notice"
+        :data-level="viewerNotice"
+        role="status"
+      >
+        {{ viewerNoticeText }}
+      </p>
     </section>
 
     <div class="grid settings-grid">
@@ -259,7 +297,18 @@ watch(() => route.hash, () => {
           <h2 class="panel-title">
             觀眾連線
           </h2>
-          <span class="panel-hint">Cloudflare Quick Tunnel</span>
+          <label class="tunnel-mode">
+            <span class="tunnel-mode-label">連線模式</span>
+            <select
+              class="tunnel-mode-select"
+              :value="tunnelMode"
+              :disabled="busy || servicePending"
+              @change="onTunnelModeChange"
+            >
+              <option value="quick">一般（Quick Tunnel）</option>
+              <option value="managed">高人數（Named Tunnel）</option>
+            </select>
+          </label>
         </div>
 
         <QrPanel
@@ -421,6 +470,48 @@ watch(() => route.hash, () => {
 
 .status-devices {
   margin-left: auto;
+}
+
+.viewer-notice {
+  padding: 7px 11px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+
+.viewer-notice[data-level="warning"] {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tunnel-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.tunnel-mode-label {
+  white-space: nowrap;
+}
+
+.tunnel-mode-select {
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  color: var(--text-soft);
+  font: inherit;
+}
+
+.tunnel-mode-select:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-ink);
 }
 
 .settings-grid {

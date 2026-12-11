@@ -1,4 +1,5 @@
 import type { AppRuntimeState, AppVersionInfo, BridgeApi } from '~/types/ipc'
+import type { TunnelMode } from '~/types/managedTunnel'
 import type { PublicSettings, RendererWavingItemAsset, SettingsPatch, ThemeMode } from '~/types/settings'
 import type { ShortUrlState } from '~/types/shortUrl'
 import { computed, ref, watch } from 'vue'
@@ -29,6 +30,7 @@ const defaultState: AppRuntimeState = {
 const defaultSettings: PublicSettings = {
   theme: 'system',
   wavingItem: { ...DEFAULT_WAVING_ITEM },
+  tunnelMode: 'quick',
 }
 
 const state = ref<AppRuntimeState>(defaultState)
@@ -77,7 +79,7 @@ function applyTheme(theme: ThemeMode): void {
 
 async function refreshQr(): Promise<void> {
   const bridge = getBridge()
-  if (!bridge || (!state.value.tunnel.publicUrl && state.value.shortUrl.status !== 'ready')) {
+  if (!bridge || !state.value.tunnel.publicUrl) {
     qrCode.value = null
     return
   }
@@ -97,9 +99,8 @@ async function refreshQr(): Promise<void> {
 
 function applyState(next: AppRuntimeState): void {
   const previousUrl = state.value.tunnel.publicUrl
-  const previousShortUrl = state.value.shortUrl.url
   state.value = next
-  if (next.tunnel.publicUrl !== previousUrl || next.shortUrl.url !== previousShortUrl) {
+  if (next.tunnel.publicUrl !== previousUrl) {
     if (next.tunnel.publicUrl) {
       void refreshQr()
     }
@@ -217,9 +218,6 @@ async function generateShortUrl(force = false): Promise<void> {
   await runAction(async () => {
     const next = await bridge.generateShortUrl(force)
     state.value = { ...state.value, shortUrl: next }
-    if (next.status === 'ready') {
-      await refreshQr()
-    }
   })
 }
 
@@ -264,6 +262,17 @@ async function restartTunnel(): Promise<void> {
   }
   await runAction(async () => {
     applyState(await bridge.tunnel.restart())
+  })
+}
+
+async function setTunnelMode(mode: TunnelMode): Promise<void> {
+  const bridge = getBridge()
+  if (!bridge) {
+    return
+  }
+  await runAction(async () => {
+    applyState(await bridge.tunnel.setMode(mode))
+    applySettings(await bridge.getSettings())
   })
 }
 
@@ -356,6 +365,7 @@ export function useAppBridge() {
   const tunnelPending = computed(() => state.value.tunnel.status === 'starting' || state.value.tunnel.status === 'reconnecting')
   const publicUrl = computed(() => state.value.tunnel.publicUrl)
   const shortUrl = computed(() => state.value.shortUrl)
+  const tunnelMode = computed(() => settings.value.tunnelMode)
 
   return {
     state,
@@ -374,6 +384,7 @@ export function useAppBridge() {
     tunnelPending,
     publicUrl,
     shortUrl,
+    tunnelMode,
     refreshQr,
     getJoinUrl,
     getShortUrl,
@@ -382,6 +393,7 @@ export function useAppBridge() {
     stopService,
     startTunnel,
     restartTunnel,
+    setTunnelMode,
     clearDevices,
     resetSettings,
     clearLegacy,

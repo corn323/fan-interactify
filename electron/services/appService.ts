@@ -1,5 +1,6 @@
 import type { Buffer } from 'node:buffer'
 import type { AppRuntimeState, ServiceState, TunnelState } from '../../types/ipc'
+import type { TunnelMode } from '../../types/managedTunnel'
 import type { PublicSettings, RendererWavingItemAsset, SettingsPatch } from '../../types/settings'
 import type { ShortUrlState } from '../../types/shortUrl'
 import type { AppDatabase } from './database'
@@ -11,9 +12,11 @@ import type { CreatedShortUrl } from './shortUrl'
 import type { TunnelController } from './tunnel'
 import EventEmitter from 'node:events'
 import QRCode from 'qrcode'
+import { isTunnelMode } from '../../types/managedTunnel'
 import { wavingItemEquals } from '../../types/settings'
 import { LiveState } from './liveState'
 import { createLocalServer } from './localServer'
+import { createManagedTunnelClient, ManagedTunnelManager } from './managedTunnel'
 import { createPublicServer } from './publicServer'
 import { SessionToken as SessionTokenStore } from './sessionToken'
 import { ShortUrlManager } from './shortUrl'
@@ -27,6 +30,7 @@ export interface AppServiceOptions {
   localServer: LocalServer
   sessionToken: SessionToken
   tunnel: TunnelController
+  managedTunnel?: TunnelController | null
   shortUrl: ShortUrlManager
   wavingItems: WavingItemStore
   db: AppDatabase
@@ -48,6 +52,10 @@ export class AppService extends EventEmitter {
   private stateTimer: NodeJS.Timeout | null = null
   private qrCache: { url: string, dataUrl: string } | null = null
   private shuttingDown = false
+  private activeMode: TunnelMode
+  private activeTunnel: TunnelController
+  private staging: StagingSwitch | null = null
+  private stagingTimer: NodeJS.Timeout | null = null
 
   constructor(private readonly options: AppServiceOptions) {
     super()
@@ -64,6 +72,8 @@ export class AppService extends EventEmitter {
       startedAt: null,
       error: null,
     }
+    this.activeMode = options.settings.get().tunnelMode
+    this.activeTunnel = options.tunnel
     this.cleanupTimer = setInterval(() => this.options.liveState.cleanup(), options.cleanupIntervalMs ?? 5_000)
     this.cleanupTimer.unref?.()
 
@@ -172,7 +182,11 @@ export class AppService extends EventEmitter {
     }
     this.service.status = 'stopping'
     this.emitState()
+    this.cancelStaging(new Error('連線模式切換已取消'))
     await this.options.tunnel.stop()
+    if (this.options.managedTunnel && this.options.managedTunnel !== this.options.tunnel) {
+      await this.options.managedTunnel.stop()
+    }
     this.tunnelState = {
       status: 'disabled',
       publicUrl: null,
@@ -197,6 +211,20 @@ export class AppService extends EventEmitter {
     if (this.service.status !== 'running') {
       return this.startService()
     }
+    const mode = this.options.settings.get().tunnelMode
+    const tunnel = this.tunnelForMode(mode)
+    if (!tunnel) {
+      this.tunnelState = {
+        status: 'error',
+        publicUrl: null,
+        startedAt: null,
+        error: this.missingManagedTunnelError(),
+      }
+      this.emitState()
+      return this.getState()
+    }
+    this.activeMode = mode
+    this.activeTunnel = tunnel
     this.tunnelState = {
       status: 'starting',
       publicUrl: null,
@@ -206,7 +234,7 @@ export class AppService extends EventEmitter {
     this.options.shortUrl.reset()
     this.options.localServer.setPublicUrl(null)
     this.emitState()
-    await this.options.tunnel.start(this.options.publicPort)
+    await tunnel.start(this.options.publicPort)
     return this.getState()
   }
 
@@ -214,6 +242,20 @@ export class AppService extends EventEmitter {
     if (this.service.status !== 'running') {
       return this.startService()
     }
+    const mode = this.options.settings.get().tunnelMode
+    const tunnel = this.tunnelForMode(mode)
+    if (!tunnel) {
+      this.tunnelState = {
+        status: 'error',
+        publicUrl: null,
+        startedAt: null,
+        error: this.missingManagedTunnelError(),
+      }
+      this.emitState()
+      return this.getState()
+    }
+    this.activeMode = mode
+    this.activeTunnel = tunnel
     this.tunnelState = {
       status: 'starting',
       publicUrl: null,
@@ -223,8 +265,30 @@ export class AppService extends EventEmitter {
     this.options.shortUrl.reset()
     this.options.localServer.setPublicUrl(null)
     this.emitState()
-    await this.options.tunnel.restart()
+    await tunnel.restart()
     return this.getState()
+  }
+
+  async setTunnelMode(mode: TunnelMode): Promise<AppRuntimeState> {
+    if (!isTunnelMode(mode)) {
+      throw new Error('不支援的連線模式。')
+    }
+    if (mode === this.options.settings.get().tunnelMode) {
+      return this.getState()
+    }
+    if (this.service.status !== 'running') {
+      await this.options.settings.save({ tunnelMode: mode })
+      this.activeMode = mode
+      return this.getState()
+    }
+    if (this.tunnelState.status !== 'online' || !this.tunnelState.publicUrl) {
+      this.cancelStaging(new Error('連線模式切換已取消'))
+      await this.activeTunnel.stop(false)
+      await this.options.settings.save({ tunnelMode: mode })
+      this.activeMode = mode
+      return this.startTunnel()
+    }
+    return this.switchTunnelSafely(mode)
   }
 
   async generateShortUrl(force = false): Promise<ShortUrlState> {
@@ -244,10 +308,7 @@ export class AppService extends EventEmitter {
   }
 
   async getQrCode(): Promise<string | null> {
-    const shortUrl = this.options.shortUrl.getState()
-    const url = shortUrl.status === 'ready' && shortUrl.url
-      ? shortUrl.url
-      : this.options.localServer.getJoinUrl()
+    const url = this.options.localServer.getJoinUrl()
     if (!url) {
       return null
     }
@@ -272,12 +333,28 @@ export class AppService extends EventEmitter {
     return updated
   }
 
-  handleTunnelUpdate(update: TunnelStateUpdateLike): void {
+  handleTunnelUpdate(update: TunnelStateUpdateLike, mode: TunnelMode = this.activeMode): void {
+    const staging = this.staging
+    if (staging && mode === staging.mode) {
+      if (update.status === 'online' && update.publicUrl) {
+        this.settleStaging(null, update)
+      }
+      else if (update.status === 'error') {
+        this.settleStaging(new Error(update.error ?? '新連線建立失敗，已保留原本連線。'))
+      }
+      return
+    }
+    if (mode !== this.activeMode) {
+      return
+    }
     const wasOnline = this.tunnelState.status === 'online'
     const previousUrl = this.tunnelState.publicUrl
+    const pending = update.status === 'starting' || update.status === 'reconnecting'
     this.tunnelState = {
       status: update.status,
-      publicUrl: update.publicUrl,
+      publicUrl: pending
+        ? previousUrl
+        : update.publicUrl,
       error: update.error,
       startedAt: update.status === 'online'
         ? (wasOnline && previousUrl === update.publicUrl
@@ -291,7 +368,7 @@ export class AppService extends EventEmitter {
       }
       this.options.localServer.setPublicUrl(update.publicUrl)
     }
-    else {
+    else if (update.status === 'error' || update.status === 'disabled') {
       this.options.shortUrl.reset()
       this.options.localServer.setPublicUrl(null)
     }
@@ -312,13 +389,129 @@ export class AppService extends EventEmitter {
       clearTimeout(this.stateTimer)
       this.stateTimer = null
     }
+    this.cancelStaging(new Error('應用程式正在關閉'))
     this.options.shortUrl.reset()
     this.removeAllListeners()
     await this.options.tunnel.stop()
+    if (this.options.managedTunnel && this.options.managedTunnel !== this.options.tunnel) {
+      await this.options.managedTunnel.stop()
+    }
     this.options.liveState.clear()
     await this.options.localServer.stop()
     await this.options.publicServer.stop()
     this.options.sessionToken.invalidate()
+  }
+
+  private tunnelForMode(mode: TunnelMode): TunnelController | null {
+    if (mode === 'managed') {
+      return this.options.managedTunnel ?? null
+    }
+    return this.options.tunnel
+  }
+
+  private missingManagedTunnelError(): string {
+    return '高人數模式尚未設定管理服務，請改用一般模式或先完成管理服務部署。'
+  }
+
+  private async switchTunnelSafely(mode: TunnelMode): Promise<AppRuntimeState> {
+    if (this.staging) {
+      throw new Error('正在切換連線模式，請稍候。')
+    }
+    const nextTunnel = this.tunnelForMode(mode)
+    if (!nextTunnel) {
+      throw new Error(this.missingManagedTunnelError())
+    }
+    const previousTunnel = this.activeTunnel
+
+    const online = new Promise<TunnelStateUpdateLike>((resolve, reject) => {
+      this.stagingTimer = setTimeout(() => {
+        this.settleStaging(new Error('切換連線模式逾時，已保留原本連線。'))
+      }, 60_000)
+      this.stagingTimer.unref?.()
+      this.staging = {
+        mode,
+        settled: false,
+        resolve,
+        reject,
+      }
+    })
+    void online.catch(() => {})
+
+    try {
+      await nextTunnel.start(this.options.publicPort)
+      const update = await online
+      if (this.service.status !== 'running') {
+        throw new Error('服務已停止，已取消切換。')
+      }
+      if (update.status !== 'online' || !update.publicUrl) {
+        throw new Error('新連線尚未就緒，已保留原本連線。')
+      }
+      const newUrl = update.publicUrl
+      await this.options.settings.save({ tunnelMode: mode })
+      this.staging = null
+      this.activeMode = mode
+      this.activeTunnel = nextTunnel
+      this.tunnelState = {
+        status: 'online',
+        publicUrl: newUrl,
+        startedAt: Date.now(),
+        error: null,
+      }
+      this.options.shortUrl.reset()
+      this.options.localServer.setPublicUrl(newUrl)
+      const joinUrl = this.options.localServer.getJoinUrl()
+      if (joinUrl) {
+        this.options.publicServer.notifyReconnect(joinUrl)
+      }
+      this.emitState()
+      await previousTunnel.stop(false)
+      return this.getState()
+    }
+    catch (error) {
+      this.staging = null
+      if (this.stagingTimer) {
+        clearTimeout(this.stagingTimer)
+        this.stagingTimer = null
+      }
+      await nextTunnel.stop(false)
+      throw error instanceof Error
+        ? error
+        : new Error('切換連線模式失敗，已保留原本連線。')
+    }
+  }
+
+  private settleStaging(error: Error | null, update?: TunnelStateUpdateLike): void {
+    const staging = this.staging
+    if (!staging || staging.settled) {
+      return
+    }
+    staging.settled = true
+    if (this.stagingTimer) {
+      clearTimeout(this.stagingTimer)
+      this.stagingTimer = null
+    }
+    if (error) {
+      staging.reject(error)
+    }
+    else if (update) {
+      staging.resolve(update)
+    }
+  }
+
+  private cancelStaging(error: Error): void {
+    const staging = this.staging
+    if (!staging) {
+      return
+    }
+    this.staging = null
+    if (this.stagingTimer) {
+      clearTimeout(this.stagingTimer)
+      this.stagingTimer = null
+    }
+    if (!staging.settled) {
+      staging.settled = true
+      staging.reject(error)
+    }
   }
 
   private scheduleState(): void {
@@ -342,6 +535,13 @@ interface TunnelStateUpdateLike {
   publicUrl: string | null
   error: string | null
   startedAt?: number | null
+}
+
+interface StagingSwitch {
+  mode: TunnelMode
+  settled: boolean
+  resolve: (update: TunnelStateUpdateLike) => void
+  reject: (error: Error) => void
 }
 
 function portErrorMessage(error: unknown, port: number, label: string): string {
@@ -373,6 +573,7 @@ export function createAppService(input: {
   devMode?: boolean
   mockTunnel?: boolean
   cloudflaredPath: string
+  managedTunnelWorkerUrl?: string | null
   shortUrlCreate?: (target: string) => Promise<CreatedShortUrl>
   logger: AppServiceOptions['logger']
 }): AppService {
@@ -411,14 +612,31 @@ export function createAppService(input: {
   let appService: AppService
   const tunnel: TunnelController = input.mockTunnel
     ? new MockTunnelManager({
+        mode: 'quick',
         logger: input.logger,
-        onState: update => appService?.handleTunnelUpdate(update),
+        onState: update => appService?.handleTunnelUpdate(update, 'quick'),
       })
     : new TunnelManager({
+        mode: 'quick',
         binaryPath: input.cloudflaredPath,
         logger: input.logger,
-        onState: update => appService?.handleTunnelUpdate(update),
+        onState: update => appService?.handleTunnelUpdate(update, 'quick'),
       })
+  const managedTunnel: TunnelController | null = input.mockTunnel
+    ? new MockTunnelManager({
+        mode: 'managed',
+        urlPrefix: 'mock-managed',
+        logger: input.logger,
+        onState: update => appService?.handleTunnelUpdate(update, 'managed'),
+      })
+    : input.managedTunnelWorkerUrl
+      ? new ManagedTunnelManager({
+          binaryPath: input.cloudflaredPath,
+          client: createManagedTunnelClient({ workerUrl: input.managedTunnelWorkerUrl }),
+          logger: input.logger,
+          onState: update => appService?.handleTunnelUpdate(update, 'managed'),
+        })
+      : null
   appService = new AppService({
     settings: input.settings,
     liveState,
@@ -426,6 +644,7 @@ export function createAppService(input: {
     localServer,
     sessionToken,
     tunnel,
+    managedTunnel,
     shortUrl,
     wavingItems,
     db: input.db,

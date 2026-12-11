@@ -87,8 +87,10 @@ async function copy(key: string, value: string | null | undefined): Promise<void
           <rect x="3.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
           <rect x="14.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
           <rect x="3.5" y="14.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
-          <path d="M14.5 14.5h2.6v2.6h-2.6zM18.9 18.9h1.6v1.6h-1.6zM14.5 20.5h2.6M20.5 14.5v2.6" stroke="currentColor"
-            stroke-width="1.5" stroke-linecap="round" />
+          <path
+            d="M14.5 14.5h2.6v2.6h-2.6zM18.9 18.9h1.6v1.6h-1.6zM14.5 20.5h2.6M20.5 14.5v2.6" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round"
+          />
         </svg>
         <span>服務啟動後，這裡會出現 QR Code</span>
       </div>
@@ -110,7 +112,7 @@ async function copy(key: string, value: string | null | undefined): Promise<void
 
       <template v-else-if="stopped">
         <h3>服務尚未啟動</h3>
-        <p>按下「啟動服務」後<br />觀眾就能透過 QR Code 加入互動</p>
+        <p>按下「啟動服務」後<br>觀眾就能透過 QR Code 加入互動</p>
       </template>
 
       <template v-else-if="online">
@@ -118,7 +120,7 @@ async function copy(key: string, value: string | null | undefined): Promise<void
         <p>手機開啟頁面後，請允許「動作與方向」權限。</p>
 
         <div v-if="shortReady" class="share-field">
-          <span class="share-label">短網址（QR Code 使用中）</span>
+          <span class="share-label">短網址（分享用）</span>
           <div class="share-url short" :title="shortUrl.url ?? ''">
             {{ shortUrl.url }}
           </div>
@@ -136,12 +138,16 @@ async function copy(key: string, value: string | null | undefined): Promise<void
         </p>
 
         <div class="share-actions">
-          <button v-if="shortReady" class="btn sm primary" type="button" :disabled="copied === 'short'"
-            @click="copy('short', shortUrl.url)">
+          <button
+            v-if="shortReady" class="btn sm primary" type="button" :disabled="copied === 'short'"
+            @click="copy('short', shortUrl.url)"
+          >
             {{ copied === 'short' ? '已複製短網址' : '複製短網址' }}
           </button>
-          <button v-else class="btn sm primary" type="button" :disabled="copied === 'original'"
-            @click="copy('original', originalUrl ?? url)">
+          <button
+            v-else class="btn sm primary" type="button" :disabled="copied === 'original'"
+            @click="copy('original', originalUrl ?? url)"
+          >
             {{ copied === 'original' ? '已複製網址' : '複製網址' }}
           </button>
           <button class="btn sm" type="button" :disabled="shortGenerating" @click="emit('generateShort')">
@@ -153,8 +159,10 @@ async function copy(key: string, value: string | null | undefined): Promise<void
                   ? '重試短網址'
                   : '產生短網址' }}
           </button>
-          <button v-if="shortReady" class="btn sm ghost" type="button" :disabled="copied === 'original'"
-            @click="copy('original', originalUrl ?? url)">
+          <button
+            v-if="shortReady" class="btn sm ghost" type="button" :disabled="copied === 'original'"
+            @click="copy('original', originalUrl ?? url)"
+          >
             {{ copied === 'original' ? '已複製原始網址' : '複製原始網址' }}
           </button>
         </div>

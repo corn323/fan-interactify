@@ -33,6 +33,7 @@ export interface PublicServer {
   readonly localUrl: string
   start: () => Promise<void>
   stop: () => Promise<void>
+  notifyReconnect: (url: string) => number
   isRunning: () => boolean
 }
 
@@ -283,6 +284,23 @@ export function createPublicServer(options: PublicServerOptions): PublicServer {
     port: options.port,
     localUrl: `http://${host}:${options.port}`,
     isRunning: () => httpServer.listening,
+    notifyReconnect(url) {
+      const payload = JSON.stringify({ type: 'reconnect', url })
+      let sent = 0
+      for (const socket of clients.keys()) {
+        if (socket.readyState !== WebSocket.OPEN) {
+          continue
+        }
+        try {
+          socket.send(payload)
+          sent += 1
+        }
+        catch {
+          socket.terminate()
+        }
+      }
+      return sent
+    },
     start: () => new Promise<void>((resolve, reject) => {
       const onListening = (): void => {
         startBackgroundTasks()

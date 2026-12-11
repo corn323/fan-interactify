@@ -1,3 +1,5 @@
+import type { TunnelMode } from './managedTunnel'
+
 export type ThemeMode = 'light' | 'dark' | 'system'
 
 export type WavingItemPreset = 'classic' | 'custom'
@@ -13,11 +15,13 @@ export interface WavingItemSettings {
 export interface AppSettings {
   theme: ThemeMode
   wavingItem: WavingItemSettings
+  tunnelMode: TunnelMode
 }
 
 export interface SettingsPatch {
   theme?: ThemeMode
   wavingItem?: WavingItemSettings
+  tunnelMode?: TunnelMode
 }
 
 export interface RendererWavingItemAsset {
@@ -40,6 +44,7 @@ export const DEFAULT_WAVING_ITEM: WavingItemSettings = {
 export const DEFAULT_SETTINGS: StoredSettings = {
   theme: 'system',
   wavingItem: { ...DEFAULT_WAVING_ITEM },
+  tunnelMode: 'quick',
 }
 
 export function wavingItemEquals(a: WavingItemSettings, b: WavingItemSettings): boolean {

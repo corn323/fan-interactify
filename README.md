@@ -9,7 +9,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 | 分頁 | 路由 | 內容 |
 |---|---|---|
 | 首頁 | `/` | 產品介紹、版本資訊、免費使用與作者（玉米／corn323）、個人網站與 GitHub 連結 |
-| 設定 | `/settings` | 直播服務啟動／停止、Cloudflare Quick Tunnel、QR Code、原始網址與短網址、觀眾人數、OBS 設定 |
+| 設定 | `/settings` | 直播服務啟動／停止、Cloudflare Quick Tunnel 或高人數 Named Tunnel、QR Code、原始網址與短網址、觀眾人數、OBS 設定 |
 | 螢光棒自訂 | `/waving-items` | 經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽 |
 
 **Electron 啟動後會先進入首頁 `/`**，不論是 `npm run dev` 或正式打包版本。需要啟動直播服務時，再從標題列切換到「設定」。
@@ -29,7 +29,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 1. 開啟 Fan-Interactify；程式會先顯示首頁，切換到「設定」開始。
 2. 服務預設為停止；按下「啟動服務」。
-3. 等待 Cloudflare Quick Tunnel 建立，取得 QR Code 與公開網址。
+3. 等待公開連線建立，取得 QR Code 與公開網址。預設使用 Cloudflare Quick Tunnel；觀眾人數較多時，可在設定切換為高人數 Named Tunnel（需先完成管理服務部署）。
 4. 需要短網址時，按下「產生短網址」；失敗時仍可分享原始網址。
 5. 觀眾掃描 QR Code，並允許瀏覽器的動作與方向權限。
 6. 到「螢光棒自訂」選擇經典螢光棒或匯入自己的 PNG / WebP，調整顏色、大小與揮舞幅度。
@@ -147,7 +147,7 @@ types/                     共用型別
 
 ## 資料與隱私
 
-- 觀眾服務只綁定 `127.0.0.1:3001`，再經由 Cloudflare Quick Tunnel 對外。
+- 觀眾服務只綁定 `127.0.0.1:3001`，再經由 Cloudflare Quick Tunnel 或高人數 Named Tunnel 對外。
 - 本機控制服務與 OBS 資料來源只綁定 `127.0.0.1:3002`，不對外開放。
 - 觀眾透過帶一次性驗證碼的 QR Code 或短網址加入；驗證碼只在服務期間有效，停止後失效。
 - 觀眾只送出方向角度，不會跳過驗證、也不收集個人資料。
@@ -156,7 +156,9 @@ types/                     共用型別
 - 自訂應援物只接受 PNG / WebP，經過大小與尺寸驗證後以隨機檔名存放；不接受外部網址或任意本機路徑。
 - 產生短網址時，含本次加入權限的連結會上傳到 `shorten.corn323.com`；不想使用時，直接分享原始連結即可。
 
-Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定網址。
+Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定網址。高人數 Named Tunnel 同樣是臨時 Session，直播結束或程式關閉後會刪除 Tunnel 與 DNS 記錄。
+
+高人數模式的管理 Worker 位於 `worker/`，部署與 Cloudflare 資源設定請參考 `worker/README.md`。一般使用 Quick Tunnel 時不需要 Cloudflare 帳號，也不會呼叫管理 Worker。
 
 ## 疑難排解
 

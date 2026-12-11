@@ -190,6 +190,17 @@
       if (message && message.type === 'display') {
         applyDisplay(message.display)
       }
+      else if (message && message.type === 'reconnect' && typeof message.url === 'string') {
+        try {
+          const next = new URL(message.url)
+          if (next.protocol === 'https:') {
+            location.replace(next.toString())
+          }
+        }
+        catch {
+          // Ignore malformed reconnect URLs.
+        }
+      }
     })
     ws.addEventListener('close', () => {
       stopHeartbeat()

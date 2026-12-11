@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import process from 'node:process'
 import { app, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { IPC_CHANNELS } from '../types/ipc'
+import { isTunnelMode } from '../types/managedTunnel'
 import { isTrustedSender, parseExternalUrl } from './security'
 import { MAX_WAVING_ITEM_BYTES, validateWavingItemImage } from './services/imageValidation'
 import { settingsPatchSchema } from './services/settings'
@@ -78,6 +79,12 @@ export function registerIpcHandlers(context: IpcContext): () => void {
   handle(IPC_CHANNELS.serviceStop, () => context.appService.stopService())
   handle(IPC_CHANNELS.tunnelStart, () => context.appService.startTunnel())
   handle(IPC_CHANNELS.tunnelRestart, () => context.appService.restartTunnel())
+  handle(IPC_CHANNELS.tunnelSetMode, (_event, mode) => {
+    if (!isTunnelMode(mode)) {
+      throw new Error('invalid_tunnel_mode')
+    }
+    return context.appService.setTunnelMode(mode)
+  })
   handle(IPC_CHANNELS.devicesClear, () => context.appService.clearDevices())
   handle(IPC_CHANNELS.wavingItemGetAsset, () => context.appService.getWavingItemAsset())
   handle(IPC_CHANNELS.wavingItemImportImage, async () => {

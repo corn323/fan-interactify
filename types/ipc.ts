@@ -1,4 +1,5 @@
 import type { LiveSnapshot } from './live'
+import type { TunnelMode } from './managedTunnel'
 import type { PublicSettings, RendererWavingItemAsset, SettingsPatch, ThemeMode } from './settings'
 import type { ShortUrlState } from './shortUrl'
 
@@ -52,6 +53,7 @@ export interface BridgeApi {
   tunnel: {
     start: () => Promise<AppRuntimeState>
     restart: () => Promise<AppRuntimeState>
+    setMode: (mode: TunnelMode) => Promise<AppRuntimeState>
   }
   devices: {
     clear: () => Promise<AppRuntimeState>
@@ -90,6 +92,7 @@ export const IPC_CHANNELS = {
   serviceStop: 'service:stop',
   tunnelStart: 'tunnel:start',
   tunnelRestart: 'tunnel:restart',
+  tunnelSetMode: 'tunnel:set-mode',
   devicesClear: 'devices:clear',
   wavingItemGetAsset: 'waving-item:get-asset',
   wavingItemImportImage: 'waving-item:import-image',

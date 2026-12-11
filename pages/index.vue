@@ -54,9 +54,9 @@ const features = [
         </h1>
 
         <p class="home-lede">
-          免費的直播觀眾互動應援工具<br />
-          觀眾用手機掃描 QR Code 加入，傾斜手機就能控制螢光棒<br />
-          多位觀眾的動作會即時同步到 OBS 的透明互動畫面<br />
+          免費的直播觀眾互動應援工具<br>
+          觀眾用手機掃描 QR Code 加入，傾斜手機就能控制螢光棒<br>
+          多位觀眾的動作會即時同步到 OBS 的透明互動畫面<br>
           公開連線由 Cloudflare Quick Tunnel 提供，不需要自行架設伺服器
         </p>
 
@@ -77,16 +77,24 @@ const features = [
             <path d="M10.4 18.6h3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             <path d="M12 6v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".55" />
           </svg>
-          <svg v-else-if="feature.icon === 'users'" class="feature-icon" viewBox="0 0 24 24" fill="none"
-            aria-hidden="true">
+          <svg
+            v-else-if="feature.icon === 'users'" class="feature-icon" viewBox="0 0 24 24" fill="none"
+            aria-hidden="true"
+          >
             <circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.6" />
-            <path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" stroke="currentColor" stroke-width="1.6"
-              stroke-linecap="round" />
-            <path d="M15.5 5.4a3 3 0 0 1 0 5.2M17.5 14.8c1.6.7 2.7 2.1 3 4.2" stroke="currentColor" stroke-width="1.6"
-              stroke-linecap="round" opacity=".55" />
+            <path
+              d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round"
+            />
+            <path
+              d="M15.5 5.4a3 3 0 0 1 0 5.2M17.5 14.8c1.6.7 2.7 2.1 3 4.2" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" opacity=".55"
+            />
           </svg>
-          <svg v-else-if="feature.icon === 'frame'" class="feature-icon" viewBox="0 0 24 24" fill="none"
-            aria-hidden="true">
+          <svg
+            v-else-if="feature.icon === 'frame'" class="feature-icon" viewBox="0 0 24 24" fill="none"
+            aria-hidden="true"
+          >
             <rect x="3" y="4.5" width="18" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
             <path d="M3 9h18" stroke="currentColor" stroke-width="1.6" opacity=".55" />
             <path d="M8.5 13.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
@@ -94,8 +102,10 @@ const features = [
           <svg v-else class="feature-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
             <circle cx="9" cy="10" r="1.6" stroke="currentColor" stroke-width="1.4" />
-            <path d="m4.5 17 5-4.6 3.4 3 2.8-2.4 3.8 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-              stroke-linejoin="round" />
+            <path
+              d="m4.5 17 5-4.6 3.4 3 2.8-2.4 3.8 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+              stroke-linejoin="round"
+            />
           </svg>
           <h2 class="feature-title">
             {{ feature.title }}

@@ -1,6 +1,7 @@
 import type { Buffer } from 'node:buffer'
 import type { ChildProcess } from 'node:child_process'
 import type { TunnelStatus } from '../../types/ipc'
+import type { TunnelMode } from '../../types/managedTunnel'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import process from 'node:process'
@@ -12,6 +13,7 @@ export interface TunnelStateUpdate {
 }
 
 export interface TunnelController {
+  readonly mode: TunnelMode
   readonly url: string | null
   start: (port: number) => Promise<void>
   restart: () => Promise<void>
@@ -20,6 +22,7 @@ export interface TunnelController {
 
 export interface TunnelManagerOptions {
   binaryPath: string
+  mode?: TunnelMode
   onState: (update: TunnelStateUpdate) => void
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -52,6 +55,7 @@ export function parseCloudflaredUrl(text: string): string | null {
 }
 
 export class TunnelManager implements TunnelController {
+  readonly mode: TunnelMode
   private child: ChildProcess | null = null
   private desired = false
   private port = 0
@@ -61,7 +65,9 @@ export class TunnelManager implements TunnelController {
   private currentUrl: string | null = null
   private stopping = false
 
-  constructor(private readonly options: TunnelManagerOptions) {}
+  constructor(private readonly options: TunnelManagerOptions) {
+    this.mode = options.mode ?? 'quick'
+  }
 
   get url(): string | null {
     return this.currentUrl
@@ -220,6 +226,8 @@ export class TunnelManager implements TunnelController {
 }
 
 export interface MockTunnelOptions {
+  mode?: TunnelMode
+  urlPrefix?: string
   onState: (update: TunnelStateUpdate) => void
   logger: {
     info: (message: string, extra?: unknown) => void
@@ -229,11 +237,16 @@ export interface MockTunnelOptions {
 }
 
 export class MockTunnelManager implements TunnelController {
+  readonly mode: TunnelMode
   private currentUrl: string | null = null
   private timer: NodeJS.Timeout | null = null
   private sequence = 0
+  private readonly urlPrefix: string
 
-  constructor(private readonly options: MockTunnelOptions) {}
+  constructor(private readonly options: MockTunnelOptions) {
+    this.mode = options.mode ?? 'quick'
+    this.urlPrefix = options.urlPrefix ?? 'mock'
+  }
 
   get url(): string | null {
     return this.currentUrl
@@ -250,7 +263,7 @@ export class MockTunnelManager implements TunnelController {
     this.timer = setTimeout(() => {
       this.timer = null
       this.sequence += 1
-      this.currentUrl = `https://mock-${this.sequence}.trycloudflare.test`
+      this.currentUrl = `https://${this.urlPrefix}-${this.sequence}.trycloudflare.test`
       this.options.onState({
         status: 'online',
         publicUrl: this.currentUrl,

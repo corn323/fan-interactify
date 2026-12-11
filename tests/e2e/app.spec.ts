@@ -170,9 +170,9 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await expect(window.locator('footer#developer')).toHaveCount(1)
     await expect(window.locator('footer#developer')).toContainText('免費使用')
     await expect(window.locator('footer#developer')).toContainText('玉米（corn323）')
-    await expect(window.locator('footer#developer')).toContainText('v2.0.0')
+    await expect(window.locator('footer#developer')).toContainText('版本：2.0.0')
     await expect(window.getByRole('link', { name: '玉米的個人網站' })).toHaveAttribute('href', 'https://web.corn323.com')
-    await expect(window.getByRole('link', { name: 'GitHub 專案' })).toHaveAttribute('href', 'https://github.com/corn323/fan-interactify')
+    await expect(window.getByRole('link', { name: '本專案原始碼' })).toHaveAttribute('href', 'https://github.com/corn323/fan-interactify')
     await expect(window.getByRole('link', { name: '首頁' })).toHaveAttribute('aria-current', 'page')
     await expect(window.getByRole('link', { name: '開始使用' })).toBeVisible()
     await expect(window.getByRole('link', { name: '自訂螢光棒' })).toBeVisible()
@@ -277,16 +277,28 @@ test('desktop app opens the home page first and keeps the three tabs working', a
     await expect(window.getByRole('button', { name: '複製短網址' })).toBeVisible()
     await expect(window.getByRole('button', { name: '複製原始網址' })).toBeVisible()
 
+    const qrBeforeShort = await window.locator('.qr-frame img').getAttribute('src')
+
     await stubShortUrl(app, 'failure')
     await window.getByRole('button', { name: '重新產生短網址' }).click()
     await expect(window.locator('.share-error')).toBeVisible({ timeout: 15_000 })
     await expect(window.locator('.share-error')).toContainText('原始連結')
     await expect(window.getByRole('button', { name: '重試短網址' })).toBeVisible()
     await expect(window.locator('.share-url').first()).toContainText('https://')
+    expect(await window.locator('.qr-frame img').getAttribute('src')).toBe(qrBeforeShort)
 
     await stubShortUrl(app, 'success')
     await window.getByRole('button', { name: '重試短網址' }).click()
     await expect(window.locator('.share-url.short')).toContainText(MOCK_SHORT_URL, { timeout: 15_000 })
+
+    const qrBeforeModeSwitch = await window.locator('.qr-frame img').getAttribute('src')
+    await window.locator('.tunnel-mode-select').selectOption('managed')
+    await expect.poll(() => window.locator('.tunnel-mode-select').inputValue()).toBe('managed')
+    await expect.poll(() => window.locator('.qr-frame img').getAttribute('src')).not.toBe(qrBeforeModeSwitch)
+    await expect(window.locator('.connection-value')).toHaveText('互動服務已就緒')
+    await window.locator('.tunnel-mode-select').selectOption('quick')
+    await expect.poll(() => window.locator('.tunnel-mode-select').inputValue()).toBe('quick')
+    await expect(window.locator('.connection-value')).toHaveText('互動服務已就緒')
 
     for (const viewport of [
       { width: 1120, height: 720 },
