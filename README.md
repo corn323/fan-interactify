@@ -171,15 +171,15 @@ Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定�
 - 短網址建立失敗：原始連結仍可正常使用，稍後再試或直接分享原始網址。
 - 關閉視窗後找不到程式：程式會留在系統匣，按一下圖示即可重新開啟。
 
-## 協助者
+## 協助者(2.0.0版本後為獨立開發)
 
-- [R靈](https://github.com/necro-wbj)：打包等技術支援
-- [嗡嗡](http://github.com/tony2265)：fanInteraction 頁面設計與製作支援
-- 夜緋羽：螢光棒美術與測試支援
-- CClemon：測試支援
-- [夜花櫻](https://github.com/tinyYana)：測試支援
+- [R靈](https://github.com/necro-wbj)：打包等技術支援(初版)
+- [嗡嗡](http://github.com/tony2265)：fanInteraction 頁面設計與製作支援(初版)
+- 夜緋羽：螢光棒美術與測試支援(初版)
+- CClemon：測試支援(初版)
+- [夜花櫻](https://github.com/tinyYana)：測試支援(初版)
 
 ### 感謝您使用 Fan-Interactify，讓我們一起為直播帶來更多互動與樂趣！
 
 聯絡方式：contact@corn323.com  
-作者：玉米（corn323）・個人網站：https://web.corn323.com ・GitHub：https://github.com/corn323/fan-interactify
+作者：[玉米（corn323）](https://github.com/corn323/)・[個人網站](https://web.corn323.com) ・[本專案原始碼](https://github.com/corn323/fan-interactify)
