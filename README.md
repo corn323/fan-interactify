@@ -182,4 +182,4 @@ Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定�
 ### 感謝您使用 Fan-Interactify，讓我們一起為直播帶來更多互動與樂趣！
 
 聯絡方式：contact@corn323.com  
-作者：[玉米（corn323）](https://github.com/corn323/)・[個人網站](https://web.corn323.com) ・[本專案原始碼](https://github.com/corn323/fan-interactify)
+[玉米（corn323）](https://github.com/corn323/)・[個人網站](https://web.corn323.com) ・[本專案原始碼](https://github.com/corn323/fan-interactify)
