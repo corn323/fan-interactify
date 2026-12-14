@@ -27,10 +27,17 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 ## 系統需求
 
-- Windows 10 以上（主要支援平台，NSIS 安裝包）
+依你的系統下載對應檔案（2.0.0 起皆有提供）：
+
+- Windows 10 以上 x64：`Fan-Interactify_<版本>_x64-setup.exe`（NSIS，一般使用者用這個）或測試用 MSIX
+- Windows ARM64：`Fan-Interactify_<版本>_arm64-setup.exe`（NSIS；內含 amd64 版 cloudflared 以系統模擬執行）
+- macOS（Apple Silicon / Intel）：`Fan-Interactify_<版本>_aarch64.dmg` / `_x64.dmg`（未公證，打開方式見下載頁的被擋處理說明）
+- Linux x64：`Fan-Interactify_<版本>_amd64.AppImage` 或同版 `.deb`
+- Linux ARM64（桌面）：`Fan-Interactify_<版本>_aarch64.AppImage` 或同版 `.deb`
+- Linux ARM64 伺服器：`fi-relay`（Relay 中繼站程式，非桌面程式；桌面使用者不用下載）
 - OBS Studio（瀏覽器來源）
 - 觀眾端：支援方向感測器的行動裝置與現代瀏覽器；iPhone 需在提示時允許動作與方向權限
-- 桌面程式執行期需要 WebView2（安裝包以 bootstrapper 下載安裝）
+- Windows 桌面程式執行期需要 WebView2（NSIS 安裝包以 bootstrapper 下載安裝）；macOS/Linux 依賴系統 WebKit
 
 ## 安裝（一般使用者，Windows）
 
@@ -235,7 +242,7 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 - **簽章狀態**：GitHub 的 NSIS 安裝包未經 Authenticode 簽章（SmartScreen 可能提示）；GitHub 附加的 MSIX 為暫時身分的開發自簽（非受信任簽章）；Microsoft Store **尚未上架**，SignPath Foundation 簽章**尚未核准**。各來源差異見 [`docs/signing.md`](docs/signing.md)，MSIX/上架步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
 - **Quick Tunnel 為臨時連線**：免費且網址易變，不保證穩定度；觀眾人數多時建議使用 VPS 模式。
 - **容量上限**：本機 LiveState 最多 1000 位裝置、Relay 每 Session 中繼 1000 位、P2P 直連上限 500 人（設定上限）；實際上限受直播主機器與上行頻寬限制。
-- **平台**：Windows 為主要支援；macOS 目前未完整實機測試。
+- **平台驗收程度**：Windows x64 有完整桌面 E2E 自動驗證；macOS（arm64/x64）、Linux（x64/arm64）、Windows ARM64 目前僅 CI 建置出安裝包並驗證產物，尚未在各平台實機完整操作驗收（三種連線模式、OBS 畫面皆同），Windows ARM64 的 Quick Tunnel 亦未實測（內含 amd64 版 cloudflared 以模擬執行）。macOS 安裝包未經 Apple 公證，Gatekeeper 可能阻擋第一次打開。
 - **兩節點非多數決共識**：靠 epoch fencing 與 primary-only 寫入安全降級，不宣稱 quorum HA，細節見 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 疑難排解

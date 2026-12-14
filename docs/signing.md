@@ -11,6 +11,18 @@
 
 本專案**不購買**任何程式碼簽章憑證、不使用付費服務、不在 Repository 存放憑證或私鑰。未取得正式核准前，所有產物一律如上標示，不得宣稱受信任。
 
+## 桌面多平台建置現況（2.0.0 起）
+
+Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platforms.yml`（rust-ci 會呼叫驗證、release-rust 會呼叫並附加到 Release）建置，**全部未簽章**：
+
+| 平台 | 檔案 | 簽章 | 驗證程度 |
+|---|---|---|---|
+| macOS Apple Silicon | `Fan-Interactify_<版>_aarch64.dmg` | 未公證（ad-hoc 簽章） | CI 建置通過；未實機操作驗收，Gatekeeper 可能阻擋首次打開 |
+| macOS Intel | `Fan-Interactify_<版>_x64.dmg` | 未公證（ad-hoc 簽章） | CI 交叉建置通過；未實機驗收 |
+| Linux x64 | `Fan-Interactify_<版>_amd64.AppImage` / `.deb` | 無（Linux 不用 Authenticode） | CI 建置通過；未實機驗收 |
+| Linux ARM64（桌面） | `Fan-Interactify_<版>_aarch64.AppImage` / `_arm64.deb` | 無 | CI 原生建置通過；未實機驗收 |
+| Windows ARM64 | `Fan-Interactify_<版>_arm64-setup.exe`（NSIS） | 未簽章；內含 amd64 版 cloudflared（上游無 windows-arm64 版，以系統 x64 模擬執行） | CI 建置通過並核對內含 ARM64 主程式；Quick Tunnel 未實測 |
+
 ## 先分清楚四種不同的信任機制
 
 寫安裝說明或回報問題時，請勿混用以下概念：
