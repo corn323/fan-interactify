@@ -125,26 +125,161 @@ jobs:
           & desktop/resources/bin/cloudflared.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Official distribution is winget (Microsoft.WinAppCli 0.8.0). Fall
-      # back to the pinned GitHub release MSIX (SHA256 from the winget
-      # manifest) when winget is unavailable on the runner image.
-      - name: Install WinApp CLI (winget, pinned fallback)
+      # WinApp CLI v0.8.0 install, arch-matched to this runner.
+      # Order: existing winapp -> winget (only when winget exists; a bare
+      # `winget` call aborts pwsh on runners without it, e.g.
+      # windows-11-arm) -> pinned official signed MSIX -> standalone ZIP.
+      # The package arch always follows RuntimeInformation OSArchitecture
+      # and must equal $expectedArch, so an ARM64 runner can never receive
+      # the x64 package (or vice versa). MSIX/ZIP SHA256 pins are the
+      # official v0.8.0 release digests; downloads are verified before use.
+      - name: Install WinApp CLI (winget, pinned MSIX fallback, ZIP last resort)
         shell: pwsh
         run: |
-          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
-            winget install --id Microsoft.WinAppCli --source winget --accept-package-agreements --accept-source-agreements --silent
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $expectedArch = 'x64'
+
+          function Update-SessionPath {
+            $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
+            $env:Path = "$machinePath;$userPath;$env:Path"
           }
-          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
-            $url = 'https://github.com/microsoft/winappcli/releases/download/v0.8.0/winappcli_x64.msix'
-            $expected = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
-            $dest = Join-Path $env:RUNNER_TEMP 'winappcli_x64.msix'
-            Invoke-WebRequest -Uri $url -OutFile $dest
-            $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) { Write-Error "winappcli MSIX SHA256 mismatch: $actual"; exit 1 }
-            Add-AppxPackage -Path $dest
+
+          function Test-WinAppAvailable {
+            Update-SessionPath
+            return [bool](Get-Command winapp -ErrorAction SilentlyContinue)
           }
-          winapp --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          Write-Output "OS architecture: $osArch (PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE)"
+          $packages = @{
+            'x64' = @{
+              MsixFile = 'winappcli_x64.msix'
+              MsixSha256 = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
+              ZipFile = 'winappcli-x64.zip'
+              ZipSha256 = '67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6'
+            }
+            'arm64' = @{
+              MsixFile = 'winappcli_arm64.msix'
+              MsixSha256 = 'dfb67d1cd0a47af6e72820e61dce56e0ff23062b5a03ac040334a181fa005e54'
+              ZipFile = 'winappcli-arm64.zip'
+              ZipSha256 = 'fbbb2f83228b5130978c17051a9a18e72ea169426cc547de1a17f6cde707561f'
+            }
+          }
+          if (-not $packages.ContainsKey($osArch)) {
+            Write-Error "unsupported runner OS architecture '$osArch'"
+            exit 1
+          }
+          if ($osArch -ne $expectedArch) {
+            Write-Error "runner OS architecture '$osArch' does not match this job's expected architecture '$expectedArch'; refusing to install a mismatched WinApp CLI"
+            exit 1
+          }
+          $pkg = $packages[$osArch]
+          $releaseBaseUrl = 'https://github.com/microsoft/WinAppCLI/releases/download/v0.8.0'
+
+          if (Test-WinAppAvailable) {
+            Write-Output 'winapp already available; skipping install'
+          } else {
+            $wingetCommand = Get-Command winget -ErrorAction SilentlyContinue
+            if ($wingetCommand) {
+              try {
+                Write-Output 'winget found; installing Microsoft.WinAppCli 0.8.0'
+                & winget install --id Microsoft.WinAppCli --version 0.8.0 --source winget --accept-package-agreements --accept-source-agreements --silent
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Warning "winget install exited with code $LASTEXITCODE; falling back to the pinned MSIX"
+                }
+              } catch {
+                Write-Warning "winget install failed ($($_.Exception.Message)); falling back to the pinned MSIX"
+              }
+            } else {
+              Write-Warning 'winget not found on this runner; skipping winget and using the pinned MSIX fallback'
+            }
+
+            if (-not (Test-WinAppAvailable)) {
+              $msixDest = Join-Path $env:RUNNER_TEMP $pkg.MsixFile
+              $msixDownloaded = $false
+              try {
+                Write-Output "downloading $($pkg.MsixFile) from the official v0.8.0 release"
+                Invoke-WebRequest -Uri "$releaseBaseUrl/$($pkg.MsixFile)" -OutFile $msixDest -ErrorAction Stop
+                $msixDownloaded = $true
+              } catch {
+                Write-Warning "MSIX download failed ($($_.Exception.Message)); will try the standalone ZIP"
+              }
+              if ($msixDownloaded) {
+                $msixActualSha256 = (Get-FileHash $msixDest -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($msixActualSha256 -ne $pkg.MsixSha256) {
+                  Write-Error "WinApp CLI MSIX SHA256 mismatch for $($pkg.MsixFile): expected $($pkg.MsixSha256), got $msixActualSha256"
+                  exit 1
+                }
+                Write-Output "MSIX SHA256 verified: $msixActualSha256"
+                try {
+                  Add-AppxPackage -Path $msixDest -ErrorAction Stop
+                  Write-Output 'WinApp CLI MSIX installed with Add-AppxPackage'
+                } catch {
+                  Write-Warning "Add-AppxPackage failed ($($_.Exception.Message)); falling back to the standalone ZIP"
+                }
+              }
+            }
+
+            if (-not (Test-WinAppAvailable)) {
+              $zipDest = Join-Path $env:RUNNER_TEMP $pkg.ZipFile
+              $zipDownloaded = $false
+              try {
+                Write-Output "downloading standalone $($pkg.ZipFile) from the official v0.8.0 release"
+                Invoke-WebRequest -Uri "$releaseBaseUrl/$($pkg.ZipFile)" -OutFile $zipDest -ErrorAction Stop
+                $zipDownloaded = $true
+              } catch {
+                Write-Warning "standalone ZIP download failed ($($_.Exception.Message))"
+              }
+              if ($zipDownloaded) {
+                $zipActualSha256 = (Get-FileHash $zipDest -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($zipActualSha256 -ne $pkg.ZipSha256) {
+                  Write-Error "WinApp CLI ZIP SHA256 mismatch for $($pkg.ZipFile): expected $($pkg.ZipSha256), got $zipActualSha256"
+                  exit 1
+                }
+                Write-Output "ZIP SHA256 verified: $zipActualSha256"
+                $zipDir = Join-Path $env:RUNNER_TEMP "winappcli-$osArch-standalone"
+                $zipExtracted = $false
+                try {
+                  if (Test-Path $zipDir) { Remove-Item $zipDir -Recurse -Force }
+                  Expand-Archive -LiteralPath $zipDest -DestinationPath $zipDir -Force -ErrorAction Stop
+                  $zipExtracted = $true
+                } catch {
+                  Write-Warning "standalone ZIP extraction failed ($($_.Exception.Message))"
+                }
+                if ($zipExtracted) {
+                  foreach ($requiredFile in @('winapp.exe', 'WinApp.DevTools.Managed.dll', 'WinApp.DevTools.Native.dll', 'libHarfBuzzSharp.dll', 'libSkiaSharp.dll')) {
+                    if (-not (Test-Path (Join-Path $zipDir $requiredFile))) {
+                      Write-Error "standalone ZIP is missing required file '$requiredFile' in $zipDir"
+                      exit 1
+                    }
+                  }
+                  $env:Path = "$zipDir;$env:Path"
+                  if ($env:GITHUB_PATH) { Add-Content -Path $env:GITHUB_PATH -Value $zipDir }
+                  Write-Output "standalone WinApp CLI extracted to $zipDir; added to PATH for this and later steps"
+                }
+              }
+            }
+          }
+
+          if (-not (Test-WinAppAvailable)) {
+            Write-Error 'winapp is still not available after the winget, pinned MSIX and standalone ZIP attempts (see warnings above)'
+            exit 1
+          }
+          $versionOutput = & winapp --version
+          $versionExitCode = $LASTEXITCODE
+          $versionText = ($versionOutput | Out-String).Trim()
+          Write-Output "winapp --version: $versionText (exit code $versionExitCode)"
+          if ($versionExitCode -ne 0) {
+            Write-Error "winapp --version exited with code $versionExitCode"
+            exit 1
+          }
+          if ($versionText -notmatch '0\.8\.0') {
+            Write-Error "unexpected winapp version '$versionText' (expected 0.8.0)"
+            exit 1
+          }
+          Write-Output 'WinApp CLI 0.8.0 verified'
 
       # --no-bundle: the MSIX layout stages the exe + resource directories
       # itself (desktop/scripts/pack-msix.mjs); NSIS bundling is the
@@ -372,23 +507,161 @@ jobs:
           & desktop/resources/bin/cloudflared.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install WinApp CLI (winget, pinned fallback)
+      # WinApp CLI v0.8.0 install, arch-matched to this runner.
+      # Order: existing winapp -> winget (only when winget exists; a bare
+      # `winget` call aborts pwsh on runners without it, e.g.
+      # windows-11-arm) -> pinned official signed MSIX -> standalone ZIP.
+      # The package arch always follows RuntimeInformation OSArchitecture
+      # and must equal $expectedArch, so an ARM64 runner can never receive
+      # the x64 package (or vice versa). MSIX/ZIP SHA256 pins are the
+      # official v0.8.0 release digests; downloads are verified before use.
+      - name: Install WinApp CLI (winget, pinned MSIX fallback, ZIP last resort)
         shell: pwsh
         run: |
-          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
-            winget install --id Microsoft.WinAppCli --source winget --accept-package-agreements --accept-source-agreements --silent
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $expectedArch = 'arm64'
+
+          function Update-SessionPath {
+            $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
+            $env:Path = "$machinePath;$userPath;$env:Path"
           }
-          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
-            $url = 'https://github.com/microsoft/winappcli/releases/download/v0.8.0/winappcli_x64.msix'
-            $expected = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
-            $dest = Join-Path $env:RUNNER_TEMP 'winappcli_x64.msix'
-            Invoke-WebRequest -Uri $url -OutFile $dest
-            $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) { Write-Error "winappcli MSIX SHA256 mismatch: $actual"; exit 1 }
-            Add-AppxPackage -Path $dest
+
+          function Test-WinAppAvailable {
+            Update-SessionPath
+            return [bool](Get-Command winapp -ErrorAction SilentlyContinue)
           }
-          winapp --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          Write-Output "OS architecture: $osArch (PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE)"
+          $packages = @{
+            'x64' = @{
+              MsixFile = 'winappcli_x64.msix'
+              MsixSha256 = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
+              ZipFile = 'winappcli-x64.zip'
+              ZipSha256 = '67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6'
+            }
+            'arm64' = @{
+              MsixFile = 'winappcli_arm64.msix'
+              MsixSha256 = 'dfb67d1cd0a47af6e72820e61dce56e0ff23062b5a03ac040334a181fa005e54'
+              ZipFile = 'winappcli-arm64.zip'
+              ZipSha256 = 'fbbb2f83228b5130978c17051a9a18e72ea169426cc547de1a17f6cde707561f'
+            }
+          }
+          if (-not $packages.ContainsKey($osArch)) {
+            Write-Error "unsupported runner OS architecture '$osArch'"
+            exit 1
+          }
+          if ($osArch -ne $expectedArch) {
+            Write-Error "runner OS architecture '$osArch' does not match this job's expected architecture '$expectedArch'; refusing to install a mismatched WinApp CLI"
+            exit 1
+          }
+          $pkg = $packages[$osArch]
+          $releaseBaseUrl = 'https://github.com/microsoft/WinAppCLI/releases/download/v0.8.0'
+
+          if (Test-WinAppAvailable) {
+            Write-Output 'winapp already available; skipping install'
+          } else {
+            $wingetCommand = Get-Command winget -ErrorAction SilentlyContinue
+            if ($wingetCommand) {
+              try {
+                Write-Output 'winget found; installing Microsoft.WinAppCli 0.8.0'
+                & winget install --id Microsoft.WinAppCli --version 0.8.0 --source winget --accept-package-agreements --accept-source-agreements --silent
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Warning "winget install exited with code $LASTEXITCODE; falling back to the pinned MSIX"
+                }
+              } catch {
+                Write-Warning "winget install failed ($($_.Exception.Message)); falling back to the pinned MSIX"
+              }
+            } else {
+              Write-Warning 'winget not found on this runner; skipping winget and using the pinned MSIX fallback'
+            }
+
+            if (-not (Test-WinAppAvailable)) {
+              $msixDest = Join-Path $env:RUNNER_TEMP $pkg.MsixFile
+              $msixDownloaded = $false
+              try {
+                Write-Output "downloading $($pkg.MsixFile) from the official v0.8.0 release"
+                Invoke-WebRequest -Uri "$releaseBaseUrl/$($pkg.MsixFile)" -OutFile $msixDest -ErrorAction Stop
+                $msixDownloaded = $true
+              } catch {
+                Write-Warning "MSIX download failed ($($_.Exception.Message)); will try the standalone ZIP"
+              }
+              if ($msixDownloaded) {
+                $msixActualSha256 = (Get-FileHash $msixDest -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($msixActualSha256 -ne $pkg.MsixSha256) {
+                  Write-Error "WinApp CLI MSIX SHA256 mismatch for $($pkg.MsixFile): expected $($pkg.MsixSha256), got $msixActualSha256"
+                  exit 1
+                }
+                Write-Output "MSIX SHA256 verified: $msixActualSha256"
+                try {
+                  Add-AppxPackage -Path $msixDest -ErrorAction Stop
+                  Write-Output 'WinApp CLI MSIX installed with Add-AppxPackage'
+                } catch {
+                  Write-Warning "Add-AppxPackage failed ($($_.Exception.Message)); falling back to the standalone ZIP"
+                }
+              }
+            }
+
+            if (-not (Test-WinAppAvailable)) {
+              $zipDest = Join-Path $env:RUNNER_TEMP $pkg.ZipFile
+              $zipDownloaded = $false
+              try {
+                Write-Output "downloading standalone $($pkg.ZipFile) from the official v0.8.0 release"
+                Invoke-WebRequest -Uri "$releaseBaseUrl/$($pkg.ZipFile)" -OutFile $zipDest -ErrorAction Stop
+                $zipDownloaded = $true
+              } catch {
+                Write-Warning "standalone ZIP download failed ($($_.Exception.Message))"
+              }
+              if ($zipDownloaded) {
+                $zipActualSha256 = (Get-FileHash $zipDest -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($zipActualSha256 -ne $pkg.ZipSha256) {
+                  Write-Error "WinApp CLI ZIP SHA256 mismatch for $($pkg.ZipFile): expected $($pkg.ZipSha256), got $zipActualSha256"
+                  exit 1
+                }
+                Write-Output "ZIP SHA256 verified: $zipActualSha256"
+                $zipDir = Join-Path $env:RUNNER_TEMP "winappcli-$osArch-standalone"
+                $zipExtracted = $false
+                try {
+                  if (Test-Path $zipDir) { Remove-Item $zipDir -Recurse -Force }
+                  Expand-Archive -LiteralPath $zipDest -DestinationPath $zipDir -Force -ErrorAction Stop
+                  $zipExtracted = $true
+                } catch {
+                  Write-Warning "standalone ZIP extraction failed ($($_.Exception.Message))"
+                }
+                if ($zipExtracted) {
+                  foreach ($requiredFile in @('winapp.exe', 'WinApp.DevTools.Managed.dll', 'WinApp.DevTools.Native.dll', 'libHarfBuzzSharp.dll', 'libSkiaSharp.dll')) {
+                    if (-not (Test-Path (Join-Path $zipDir $requiredFile))) {
+                      Write-Error "standalone ZIP is missing required file '$requiredFile' in $zipDir"
+                      exit 1
+                    }
+                  }
+                  $env:Path = "$zipDir;$env:Path"
+                  if ($env:GITHUB_PATH) { Add-Content -Path $env:GITHUB_PATH -Value $zipDir }
+                  Write-Output "standalone WinApp CLI extracted to $zipDir; added to PATH for this and later steps"
+                }
+              }
+            }
+          }
+
+          if (-not (Test-WinAppAvailable)) {
+            Write-Error 'winapp is still not available after the winget, pinned MSIX and standalone ZIP attempts (see warnings above)'
+            exit 1
+          }
+          $versionOutput = & winapp --version
+          $versionExitCode = $LASTEXITCODE
+          $versionText = ($versionOutput | Out-String).Trim()
+          Write-Output "winapp --version: $versionText (exit code $versionExitCode)"
+          if ($versionExitCode -ne 0) {
+            Write-Error "winapp --version exited with code $versionExitCode"
+            exit 1
+          }
+          if ($versionText -notmatch '0\.8\.0') {
+            Write-Error "unexpected winapp version '$versionText' (expected 0.8.0)"
+            exit 1
+          }
+          Write-Output 'WinApp CLI 0.8.0 verified'
 
       - name: Build Tauri app (release, arm64, no bundle)
         working-directory: desktop
