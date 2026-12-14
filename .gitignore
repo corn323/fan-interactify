@@ -19,9 +19,10 @@ desktop/node_modules/
 desktop/dist/
 desktop/resources/
 desktop/msix-staging/
+desktop/msix-staging-*/
 desktop/msix/*.msix
 desktop/msix/*.msixbundle
-desktop/msix/devcert.pfx
+desktop/msix/*.pfx
 desktop/msix/*.cer
 desktop/src-tauri/gen/
 desktop/src-tauri/target/

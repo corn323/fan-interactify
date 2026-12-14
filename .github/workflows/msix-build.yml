@@ -1,17 +1,24 @@
-name: MSIX Build (WinApp CLI, dev self-signed)
+name: "MSIX Build (WinApp CLI: dev self-signed + formal unsigned)"
 
 # Independent from Rust CI and from the Release workflow on purpose:
 # an MSIX failure here must never block the NSIS installer or the ARM64
-# Relay release. This workflow only proves the Microsoft WinApp CLI
-# packaging path (https://learn.microsoft.com/en-us/windows/apps/dev-tools/
-# winapp-cli/guides/tauri) end to end on a Windows runner:
-#   stage Tauri release exe + resources -> winapp pack (dev cert)
-#   -> verify package contents -> install -> launch -> uninstall.
+# Relay release. This workflow proves the Microsoft WinApp CLI packaging
+# path (https://learn.microsoft.com/en-us/windows/apps/dev-tools/
+# winapp-cli/guides/tauri) end to end on Windows runners:
+#   stage Tauri release exe + resources -> winapp pack -> verify contents
 #
-# The produced .msix is DEVELOPMENT SELF-SIGNED with the placeholder
-# identity in desktop/msix/Package.appxmanifest. It is not a trusted
-# Microsoft signature, is not the package the Store would deliver, and
-# must not be presented as either (see docs/msix-store.md).
+# Two package kinds, never to be confused (see docs/msix-store.md):
+#   - DEV self-signed (temporary identity in Package.Dev.appxmanifest):
+#     install/launch/uninstall verified on the runner. Local/CI sideload
+#     ONLY; this is also the test MSIX attached to GitHub Releases.
+#   - FORMAL unsigned for the Microsoft Store (reserved Partner Center
+#     identity in Package.appxmanifest: corn323.Fan-Interactify /
+#     CN=28872353-F7BD-4081-9A07-F78441E64297 / corn323): contents and
+#     in-package manifest identity verified; NOT installable (unsigned)
+#     and NOT a Microsoft signature -- the Store re-signs after
+#     certification. Upload the artifact of this name in Partner Center.
+# Neither kind is a trusted/Microsoft-delivered package; do not present
+# either as one (see docs/signing.md "MSIX 三種套件").
 
 on:
   push:
@@ -68,7 +75,7 @@ jobs:
           echo "docs_only=$docs_only"
 
   msix-windows:
-    name: MSIX pack + install/launch verification (x64, dev self-signed)
+    name: MSIX pack + install/launch verification (x64 dev) + formal unsigned x64
     if: needs.changes.outputs.docs_only != 'true'
     needs: changes
     runs-on: windows-latest
@@ -151,10 +158,10 @@ jobs:
       - name: Pack MSIX (dev self-signed) + verify contents
         run: node desktop/scripts/pack-msix.mjs --skip-build
 
-      - name: Verify dev certificate publisher matches manifest
+      - name: Verify dev certificate publisher matches dev manifest
         shell: pwsh
         run: |
-          [xml]$manifest = Get-Content desktop/msix/Package.appxmanifest
+          [xml]$manifest = Get-Content desktop/msix/Package.Dev.appxmanifest
           $publisher = $manifest.Package.Identity.Publisher
           $password = ConvertTo-SecureString 'password' -AsPlainText -Force
           $cert = Get-PfxCertificate -FilePath desktop/msix/devcert.pfx -Password $password
@@ -164,6 +171,32 @@ jobs:
             Write-Error "dev certificate subject does not match manifest Publisher"
             exit 1
           }
+
+      # Formal Microsoft Store package (unsigned, reserved identity).
+      # pack-msix.mjs refuses to pack if the formal manifest identity does
+      # not exactly match the Partner Center values; this step additionally
+      # verifies the manifest INSIDE the produced package.
+      - name: Pack formal unsigned MSIX (x64, Store submission form) + verify in-package identity
+        shell: pwsh
+        run: |
+          node desktop/scripts/pack-msix.mjs --skip-build --no-sign
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = 'desktop/msix/Fan-Interactify_2.0.0.0_x64_UnsignedForStore.msix'
+          if (-not (Test-Path $pkg)) { Write-Error "formal unsigned package missing: $pkg"; exit 1 }
+          $tmp = Join-Path $env:RUNNER_TEMP 'msix-manifest-check'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          tar -xf $pkg -C $tmp Package.appxmanifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$m = Get-Content (Join-Path $tmp 'Package.appxmanifest')
+          $id = $m.Package.Identity
+          Write-Output "in-package Identity: Name=$($id.Name) Publisher=$($id.Publisher) Version=$($id.Version) ProcessorArchitecture=$($id.ProcessorArchitecture)"
+          Write-Output "in-package PublisherDisplayName: $($m.Package.Properties.PublisherDisplayName)"
+          if ($id.Name -ne 'corn323.Fan-Interactify') { Write-Error 'formal Identity Name mismatch'; exit 1 }
+          if ($id.Publisher -ne 'CN=28872353-F7BD-4081-9A07-F78441E64297') { Write-Error 'formal Publisher mismatch'; exit 1 }
+          if ($m.Package.Properties.PublisherDisplayName -ne 'corn323') { Write-Error 'formal PublisherDisplayName mismatch'; exit 1 }
+          if ($id.ProcessorArchitecture -ne 'x64') { Write-Error 'formal ProcessorArchitecture mismatch'; exit 1 }
+          $sig = Get-AuthenticodeSignature $pkg
+          Write-Output "unsigned package Authenticode status: $($sig.Status) (expected unsigned; Store re-signs on certification)"
 
       # Install verification on the runner: trust the dev cert (admin),
       # install for the current user, confirm the installed layout, launch
@@ -178,8 +211,8 @@ jobs:
       - name: Install, launch and verify packaged app
         shell: pwsh
         run: |
-          $msix = Get-ChildItem desktop/msix/*.msix | Select-Object -First 1
-          if (-not $msix) { Write-Error "no .msix produced"; exit 1 }
+          $msix = Get-ChildItem desktop/msix/*_DevSelfSigned.msix | Select-Object -First 1
+          if (-not $msix) { Write-Error "no dev self-signed .msix produced"; exit 1 }
           winapp cert install desktop/msix/devcert.pfx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Runner images may default to no-sideload; allow trusted-app
@@ -192,7 +225,7 @@ jobs:
           if (-not $pkg) { Write-Error "package not registered after Add-AppxPackage"; exit 1 }
           Write-Output "package: $($pkg.PackageFullName) version=$($pkg.Version)"
           Write-Output "install location: $($pkg.InstallLocation)"
-          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest')) {
+          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $pkg.InstallLocation $rel))) {
               Write-Error "installed layout missing: $rel"
               exit 1
@@ -223,11 +256,228 @@ jobs:
             Write-Output "removed test package $($pkg.PackageFullName)"
           }
 
-      - name: Upload MSIX artifact (dev self-signed, placeholder identity)
+      # Formal-identity install smoke: the same exe/manifest as the
+      # submission package but dev-cert signed so the runner (admin) can
+      # install it. Proves Windows derives the reserved Package Family
+      # Name (corn323.Fan-Interactify_xyb6xbqgc9rce) from our Identity.
+      # This package is a throwaway test artifact, never uploaded for
+      # submission; the submitted form remains --no-sign.
+      - name: Install smoke formal identity (dev-signed local test only)
+        shell: pwsh
+        run: |
+          node desktop/scripts/pack-msix.mjs --skip-build --store-dev-sign
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          winapp cert install desktop/msix/store-devcert.pfx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msix = Get-ChildItem desktop/msix/*_StoreIdentityDevSignedLocalOnly.msix | Select-Object -First 1
+          if (-not $msix) { Write-Error "formal dev-signed msix missing"; exit 1 }
+          Add-AppxPackage -Path $msix.FullName
+          $pkg = Get-AppxPackage -Name corn323.Fan-Interactify
+          if (-not $pkg) { Write-Error "formal package not registered after Add-AppxPackage"; exit 1 }
+          Write-Output "formal package: $($pkg.PackageFullName) family=$($pkg.PackageFamilyName)"
+          if ($pkg.PackageFamilyName -ne 'corn323.Fan-Interactify_xyb6xbqgc9rce') {
+            Write-Error "derived PackageFamilyName does not match Partner Center value: $($pkg.PackageFamilyName)"
+            exit 1
+          }
+          Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!FanInteractifyApp"
+          Start-Sleep -Seconds 12
+          $proc = Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue
+          if (-not $proc) { Write-Error "formal-identity packaged app did not stay running after launch"; exit 1 }
+          Write-Output "formal-identity packaged app launched and stayed running"
+
+      - name: Remove formal-identity smoke package (cleanup)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $pkg = Get-AppxPackage -Name corn323.Fan-Interactify -ErrorAction SilentlyContinue
+          if ($pkg) {
+            Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction SilentlyContinue
+            Write-Output "removed formal smoke package $($pkg.PackageFullName)"
+          }
+
+      - name: Upload MSIX artifact (dev self-signed, temporary identity, sideload test only)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fan-interactify-msix-devselfsigned
-          path: desktop/msix/*.msix
+          name: fan-interactify-msix-devselfsigned-x64
+          path: desktop/msix/*_DevSelfSigned.msix
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload formal unsigned MSIX artifact (x64, Store submission form)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-interactify-msix-store-unsigned-x64
+          path: desktop/msix/*_UnsignedForStore.msix
+          if-no-files-found: error
+          retention-days: 14
+
+  # Windows ARM64 leg (native windows-11-arm runner, same pattern as
+  # desktop-platforms.yml's windows-arm64 NSIS build): builds the ARM64
+  # Tauri exe, packs/verifies/installs the dev-identity ARM64 package
+  # (install-location cloudflared is checked by pinned SHA256; the
+  # win32-x64 cloudflared inside runs under ARM64 x64 emulation), and
+  # packs the formal unsigned ARM64 Store package. Failures here never
+  # gate the x64 packages or the GitHub Release (separate workflow).
+  msix-windows-arm64:
+    name: MSIX pack + install verification (arm64 dev) + formal unsigned arm64
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      FAN_CLOUDFLARED_TARGET: win32-x64 # no upstream windows-arm64 cloudflared
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msix-windows-arm64
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Cache cloudflared (pinned win32-x64 for ARM64 package)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage Tauri resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      - name: Verify staged cloudflared runs (x64 emulation on ARM64)
+        shell: pwsh
+        run: |
+          & desktop/resources/bin/cloudflared.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install WinApp CLI (winget, pinned fallback)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            winget install --id Microsoft.WinAppCli --source winget --accept-package-agreements --accept-source-agreements --silent
+          }
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            $url = 'https://github.com/microsoft/winappcli/releases/download/v0.8.0/winappcli_x64.msix'
+            $expected = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
+            $dest = Join-Path $env:RUNNER_TEMP 'winappcli_x64.msix'
+            Invoke-WebRequest -Uri $url -OutFile $dest
+            $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { Write-Error "winappcli MSIX SHA256 mismatch: $actual"; exit 1 }
+            Add-AppxPackage -Path $dest
+          }
+          winapp --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Tauri app (release, arm64, no bundle)
+        working-directory: desktop
+        run: npm run tauri build -- --target aarch64-pc-windows-msvc --no-bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      - name: Pack MSIX arm64 (dev self-signed) + verify contents
+        run: node desktop/scripts/pack-msix.mjs --skip-build --arch arm64
+
+      - name: Pack formal unsigned MSIX (arm64, Store submission form) + verify in-package identity
+        shell: pwsh
+        run: |
+          node desktop/scripts/pack-msix.mjs --skip-build --arch arm64 --no-sign
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = 'desktop/msix/Fan-Interactify_2.0.0.0_arm64_UnsignedForStore.msix'
+          if (-not (Test-Path $pkg)) { Write-Error "formal unsigned arm64 package missing: $pkg"; exit 1 }
+          $tmp = Join-Path $env:RUNNER_TEMP 'msix-manifest-check-arm64'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          tar -xf $pkg -C $tmp Package.appxmanifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$m = Get-Content (Join-Path $tmp 'Package.appxmanifest')
+          $id = $m.Package.Identity
+          Write-Output "in-package Identity: Name=$($id.Name) Publisher=$($id.Publisher) Version=$($id.Version) ProcessorArchitecture=$($id.ProcessorArchitecture)"
+          if ($id.Name -ne 'corn323.Fan-Interactify') { Write-Error 'formal Identity Name mismatch'; exit 1 }
+          if ($id.Publisher -ne 'CN=28872353-F7BD-4081-9A07-F78441E64297') { Write-Error 'formal Publisher mismatch'; exit 1 }
+          if ($m.Package.Properties.PublisherDisplayName -ne 'corn323') { Write-Error 'formal PublisherDisplayName mismatch'; exit 1 }
+          if ($id.ProcessorArchitecture -ne 'arm64') { Write-Error 'formal ProcessorArchitecture mismatch'; exit 1 }
+
+      - name: Install, launch and verify packaged app (arm64 dev)
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem desktop/msix/*_DevSelfSigned.msix | Select-Object -First 1
+          if (-not $msix) { Write-Error "no dev self-signed arm64 .msix produced"; exit 1 }
+          winapp cert install desktop/msix/devcert.pfx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowAllTrustedApps -Value 1 -Type DWord
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
+          Add-AppxPackage -Path $msix.FullName
+          $pkg = Get-AppxPackage -Name FanInteractifyDevTemporary
+          if (-not $pkg) { Write-Error "package not registered after Add-AppxPackage"; exit 1 }
+          Write-Output "package: $($pkg.PackageFullName) version=$($pkg.Version)"
+          Write-Output "install location: $($pkg.InstallLocation)"
+          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
+            if (-not (Test-Path (Join-Path $pkg.InstallLocation $rel))) {
+              Write-Error "installed layout missing: $rel"
+              exit 1
+            }
+          }
+          $expectedCloudflared = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba'
+          $actualCloudflared = (Get-FileHash (Join-Path $pkg.InstallLocation 'bin\cloudflared.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "installed cloudflared sha256: $actualCloudflared"
+          if ($actualCloudflared -ne $expectedCloudflared) {
+            Write-Error "installed cloudflared SHA256 mismatch (expected pinned win32-x64)"
+            exit 1
+          }
+          Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!FanInteractifyApp"
+          Start-Sleep -Seconds 12
+          $proc = Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue
+          if (-not $proc) { Write-Error "packaged arm64 app process did not stay running after launch"; exit 1 }
+          $proc | Select-Object Id, ProcessName, MainWindowTitle | Format-List | Out-String | Write-Output
+          Write-Output "packaged arm64 app launched and stayed running"
+
+      - name: Uninstall packaged app (cleanup)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $pkg = Get-AppxPackage -Name FanInteractifyDevTemporary -ErrorAction SilentlyContinue
+          if ($pkg) {
+            Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction SilentlyContinue
+            Write-Output "removed test package $($pkg.PackageFullName)"
+          }
+
+      - name: Upload MSIX artifact (dev self-signed arm64, sideload test only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-interactify-msix-devselfsigned-arm64
+          path: desktop/msix/*_DevSelfSigned.msix
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload formal unsigned MSIX artifact (arm64, Store submission form)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-interactify-msix-store-unsigned-arm64
+          path: desktop/msix/*_UnsignedForStore.msix
+          if-no-files-found: error
           retention-days: 14

@@ -1,0 +1,26 @@
+Fan-Interactify third-party notices
+===================================
+
+This package bundles one third-party executable. It is included unmodified
+from its upstream publisher and is NOT signed by corn323 (Publisher) or by
+Fan-Interactify. Its licensing and signature follow the upstream release.
+
+cloudflared (bin/cloudflared.exe)
+---------------------------------
+Cloudflare's cloudflared tunnel client, upstream version 2026.12.0
+(cloudflared-windows-amd64.exe, used for both the x64 and ARM64 packages;
+on Windows ARM64 it runs via x64 emulation).
+
+  Upstream:        https://github.com/cloudflare/cloudflared/releases
+  Version pinned:  2026.12.0
+  License:         Apache License 2.0 (upstream project license)
+  SHA256 (pinned): d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba
+                   verified at build time by
+                   desktop/scripts/download-cloudflared.mjs and
+                   desktop/scripts/prepare-resources.mjs; the build fails
+                   on any mismatch.
+  Signature:       The upstream binary carries Cloudflare, Inc.'s own
+                   Authenticode signature; it is redistributed as-is.
+
+Fan-Interactify itself (fan-interactify-desktop.exe, public/,
+interactionPage/) is MIT-licensed; see LICENSE.txt in this package.

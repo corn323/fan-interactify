@@ -5,8 +5,8 @@
 | 下載來源 | 檔案 | 簽章狀態 | 狀態 |
 |---|---|---|---|
 | GitHub Releases | Windows NSIS 安裝包 `Fan-Interactify_<版>_x64-setup.exe` | **未簽章**（Authenticode） | 正式發布管道（一般使用者建議由此下載） |
-| GitHub Releases（附加） | `Fan-Interactify_2.0.0.0_x64_DevSelfSigned.msix` | **開發自簽**（暫時身分 `CN=FanInteractify Dev Temporary`，預設密碼的開發憑證） | 僅供本機/CI 側載驗證，**不是**受信任簽章 |
-| Microsoft Store | （尚未上架） | 上架後由 Microsoft Store 以其憑證**重新簽章**後交付 | 待 Partner Center 保留身分後提交，見 `docs/msix-store.md` |
+| GitHub Releases（附加） | `Fan-Interactify_2.0.0.0_x64_DevSelfSigned.msix` | **開發自簽**（暫時身分 `CN=FanInteractify Dev Temporary`，預設密碼的開發憑證；manifest 為 `desktop/msix/Package.Dev.appxmanifest`） | 僅供本機/CI 側載驗證，**不是**受信任簽章 |
+| Microsoft Store | `Fan-Interactify_<版>_<架構>_UnsignedForStore.msix`（正式身分、未簽章，提交用格式） | 提交本身未簽章；認證通過後由 Microsoft Store 以其憑證**重新簽章**後交付 | **身分已保留**（`corn323.Fan-Interactify`／`CN=28872353-F7BD-4081-9A07-F78441E64297`／`corn323`），套件可產出；**尚未提交**，見 `docs/msix-store.md` |
 | GitHub Releases（未來，核准後） | NSIS 安裝包 | SignPath Foundation 憑證（經 SignPath.io 簽章） | **尚未申請核准**，GitHub Actions 整合已預備但預設停用（見下節） |
 
 本專案**不購買**任何程式碼簽章憑證、不使用付費服務、不在 Repository 存放憑證或私鑰。未取得正式核准前，所有產物一律如上標示，不得宣稱受信任。
@@ -29,18 +29,19 @@ Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platform
 
 1. **SmartScreen 下載信譽警告**：瀏覽器/Windows 依「檔案是否具受信任憑證簽章 + 下載信譽」顯示的提示。未簽章或新簽章檔案可能出現；點「更多資訊」確認來源後執行是標準做法，**不需要也不應關閉 Defender / SmartScreen**。
 2. **Smart App Control（SAC）**：Windows 11 的應用程式信任阻擋機制。新出現或未受信任的程式可能被直接阻擋（不是只跳警告）。具受信任憑證簽章或經 Microsoft Store 交付的程式較不受影響；**開發自簽憑證不能通過 SAC，MSIX 本身也不保證繞過 SAC**。
-3. **Microsoft Store 簽章與交付**：提交的套件經 Store 審核後，由 Microsoft 以與該應用程式身分綁定的憑證重新簽章，再透過 Store 交付使用者。這是唯一「下載即受信任」的管道，但前提是**已在 Partner Center 保留身分並通過審核上架**——本專案目前尚未上架。
+3. **Microsoft Store 簽章與交付**：提交的套件經 Store 審核後，由 Microsoft 以與該應用程式身分綁定的憑證重新簽章，再透過 Store 交付使用者。這是唯一「下載即受信任」的管道，但前提是**已在 Partner Center 保留身分並通過審核上架**——本專案身分已保留、正式套件可產出，惟目前尚未提交。
 4. **自簽憑證 vs 受信任憑證**：自簽憑證（如 WinApp CLI `winapp cert generate` 產出的 `devcert.pfx`，預設密碼 `password` 為公開值）只能讓本機側載安裝（需先把憑證裝入受信任儲存區），其他電腦不會信任它，也不能拿來對使用者宣稱安全。只有由受信任 CA 核發、或經 SignPath Foundation / Microsoft Store 等正式管道完成之簽章，才具跨電腦信任意義。
 
 ## MSIX 三種套件（不可混稱）
 
 | # | 套件 | 簽章 | 用途 |
 |---|---|---|---|
-| 1 | 提交 Microsoft Store 的套件 | 未簽章（`winapp pack --no-sign`）且 manifest 帶 **Partner Center 正式身分** | 上傳 Partner Center，等待審核 |
+| 1 | 提交 Microsoft Store 的套件 | 未簽章（`winapp pack --no-sign`）且 manifest 帶 **Partner Center 正式身分**（`desktop/msix/Package.appxmanifest`） | 上傳 Partner Center，等待審核（x64；ARM64 與 `.msixbundle` 視 CI 驗證狀況，見 `docs/msix-store.md`） |
 | 2 | Store 審核通過後交付使用者的套件 | Microsoft Store 重新簽章 | 使用者經 Microsoft Store 下載/安裝 |
-| 3 | GitHub Releases 附加的 MSIX | 開發自簽（暫時身分，見 `desktop/msix/Package.appxmanifest`） | 本機/CI 側載驗證；安裝前需信任開發憑證 |
+| 3 | GitHub Releases 附加的 MSIX | 開發自簽（暫時身分，見 `desktop/msix/Package.Dev.appxmanifest`） | 本機/CI 側載驗證；安裝前需信任開發憑證 |
+| 4 | 正式身分本機冒煙套件（`--store-dev-sign`） | 開發自簽（憑證主體 = 正式 Publisher） | 僅本機安裝/WACK 驗證，**不得**作為提交產物（提交一律用第 1 種未簽署套件） |
 
-目前 CI 與正式發布能產出的只有第 3 種。第 1 種必須等維護者提供正式 Identity（清單見 `docs/msix-store.md`「需要維護者提供的 Identity 資料」）並改 manifest 後才能建置；第 2 種由 Microsoft 完成，專案無法自行產出。
+第 1 種已可由本機與 CI 產出（身分已保留並逐字驗證）；第 2 種由 Microsoft 完成，專案無法自行產出。主程式 exe 本身未做 Authenticode 簽署（套件信任來自 MSIX 套件簽章與 Store 重新簽章）；釘選的 `cloudflared.exe` 保留上游 Cloudflare 自行簽署的 Authenticode，不以本專案名義重新簽署。
 
 ## SignPath Foundation 申請評估
 
@@ -51,7 +52,7 @@ Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platform
 | No malware / PUP | 桌面互動工具，無捆綁安裝程式、無廣告軟體；連線行為皆為使用者主動啟動（Quick Tunnel / VPS Relay / VPS P2P） | 符合 |
 | OSI-approved 授權（全部元件） | 本專案 MIT（`LICENSE`）；以 `cargo metadata --locked` 全圖譜檢查 597 個 crates，授權皆為 MIT / Apache-2.0 / BSD / ISC / Zlib / Unicode-3.0 / MPL-2.0 / CC0 / Unlicense / CDLA-Permissive 等 OSI 核准形式，無 proprietary 或 `LicenseRef`（`r-efi` 的 LGPL-2.1-or-later 是 MIT/Apache/LGPL 三選一，其中 MIT/Apache 可選用） | 符合；申請時附檢查方法 |
 | No proprietary code | 隨附第三方程式僅：`cloudflared.exe`（Cloudflare，Apache-2.0 上游官方版本，SHA256 釘選）、WebView2 執行期（安裝時由 bootstrapper 下載，未內嵌）、Windows 系統函式庫 | 符合（系統函式庫為條款明示例外） |
-| Sign your own binaries only；上游二進制不得以本專案名額簽署、但可未簽署包含於簽署套件 | 只會以 SignPath 簽署**本專案自行建置**的 NSIS 安裝包與主程式；`cloudflared.exe` 是上游未簽署二進制，**保持未簽署**包含在安裝包內（條款明示 "You may include unsigned binaries of upstream OSS projects … in your signed packages"，並建議鼓勵上游簽署——Cloudflare 官方產物本身不在本專案控制範圍，申請時主動揭露） | 符合，須在申請中明確揭露 cloudflared |
+| Sign your own binaries only；上游二進制不得以本專案名額簽署、但可未簽署包含於簽署套件 | 只會以 SignPath 簽署**本專案自行建置**的 NSIS 安裝包與主程式；`cloudflared.exe` 全部以其上游原檔身分包含在安裝包內、不以本專案名額簽署（Windows 版上游原檔本身帶 Cloudflare, Inc. 的 Authenticode 簽章，保持原樣；條款明示得包含未經本專案簽署的上游 OSS 二進制於已簽署套件內，申請時主動揭露來源與 SHA256 釘選） | 符合，須在申請中明確揭露 cloudflared |
 | No hacking tools | 功能為直播互動同步；無漏洞利用、掃描偵測或繞過安全機制的設計（本機控制服務僅 loopback） | 符合 |
 | Maintained | 近期持續有版次與維護提交（1.0.0 / 1.1.0 已發布、2.0.0 開發中） | 符合 |
 | Released | 已在 GitHub Releases 發布 V1.0.0、V1.1.0（2.0.0 發布前完成後再以正式版申請） | 符合 |

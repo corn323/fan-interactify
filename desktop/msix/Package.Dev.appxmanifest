@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<!--
+  DEVELOPMENT-ONLY MANIFEST — TEMPORARY IDENTITY (NOT the Microsoft Store one).
+
+  This file is used ONLY by desktop/scripts/pack-msix.mjs default mode
+  (development self-signed, local/CI sideload verification + the test MSIX
+  attached to GitHub Releases). Its Identity Name / Publisher /
+  PublisherDisplayName are placeholders that are NOT reserved in Partner
+  Center. Never upload a package packed from this manifest to the Store.
+
+  The formal Store identity lives in desktop/msix/Package.appxmanifest
+  (Identity Name "corn323.Fan-Interactify", Publisher
+  "CN=28872353-F7BD-4081-9A07-F78441E64297", PublisherDisplayName "corn323";
+  Store ID 9PC5V0CFMT98). Do not copy those values into this dev manifest:
+  keeping the identities separate is what makes a dev-signed package
+  impossible to confuse with a Store submission package. See
+  docs/msix-store.md.
+  The Version must stay in sync with Cargo workspace / desktop/package.json /
+  desktop/src-tauri/tauri.conf.json as "<semver>.0" (2.0.0 -> 2.0.0.0);
+  the Release workflow validates the formal manifest's version.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  IgnorableNamespaces="uap uap3 rescap desktop uap10">
+
+  <Identity
+    Name="FanInteractifyDevTemporary"
+    Publisher="CN=FanInteractify Dev Temporary"
+    Version="2.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Fan-Interactify</DisplayName>
+    <PublisherDisplayName>FanInteractify Dev (Temporary)</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:PackageIntegrity>
+      <uap10:Content Enforcement="on" />
+    </uap10:PackageIntegrity>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="FanInteractifyApp"
+      Executable="fan-interactify-desktop.exe"
+      EntryPoint="Windows.FullTrustApplication"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="packagedClassicApp">
+      <uap:VisualElements
+        DisplayName="Fan-Interactify"
+        Description="Fan-Interactify - live-stream audience lightstick interaction tool"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Packaged full-trust Win32/Tauri desktop app (same path as NSIS). -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- Audience pages, VPS relays, Quick Tunnel and short-URL calls are
+         user-initiated network use by the running desktop app. -->
+    <Capability Name="internetClient" />
+  </Capabilities>
+</Package>

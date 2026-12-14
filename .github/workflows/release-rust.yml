@@ -48,6 +48,15 @@ jobs:
           if [ "$VERSION.0" != "$msix_version" ]; then
             echo "MSIX version mismatch: input=$VERSION.0 manifest=$msix_version (desktop/msix/Package.appxmanifest Identity Version)" >&2; exit 1
           fi
+          # Formal Microsoft Store identity (Partner Center Product
+          # identity, maintainer-confirmed 2026-12-15) must match exactly;
+          # a drifted manifest would produce an unsubmittable package.
+          identity_name=$(node -e "const fs=require('fs'); const s=fs.readFileSync('desktop/msix/Package.appxmanifest','utf8'); const m=s.match(/<Identity[^>]*Name=\"([^\"]+)\"/); console.log(m?m[1]:'');")
+          identity_publisher=$(node -e "const fs=require('fs'); const s=fs.readFileSync('desktop/msix/Package.appxmanifest','utf8'); const m=s.match(/<Identity[^>]*Publisher=\"([^\"]+)\"/); console.log(m?m[1]:'');")
+          publisher_display=$(node -e "const fs=require('fs'); const s=fs.readFileSync('desktop/msix/Package.appxmanifest','utf8'); const m=s.match(/<PublisherDisplayName>([^<]+)<\/PublisherDisplayName>/); console.log(m?m[1]:'');")
+          if [ "$identity_name" != "corn323.Fan-Interactify" ] || [ "$identity_publisher" != "CN=28872353-F7BD-4081-9A07-F78441E64297" ] || [ "$publisher_display" != "corn323" ]; then
+            echo "formal MSIX identity mismatch: Name=$identity_name Publisher=$identity_publisher PublisherDisplayName=$publisher_display" >&2; exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "unsigned-release version=$VERSION"
 
@@ -198,10 +207,13 @@ jobs:
   # MSIX (Microsoft Store path) is ADDITIVE: this job must never block the
   # NSIS installer or the ARM64 Relay. continue-on-error + the publish
   # job's `if` below guarantee publish proceeds with the original two
-  # artifacts if MSIX packing fails for any reason. The produced package
-  # is development self-signed with the placeholder identity from
-  # desktop/msix/Package.appxmanifest (local sideload verification only,
-  # NOT a trusted signature, NOT the Store-delivered package).
+  # artifacts if MSIX packing fails for any reason. This job packs the
+  # DEVELOPMENT self-signed test package from Package.Dev.appxmanifest
+  # (temporary identity; local sideload verification only, NOT a trusted
+  # signature, NOT the Store submission package). The formal unsigned
+  # Store package is built by msix-build.yml and is deliberately NOT
+  # attached to GitHub Releases -- Store submission stays a separate,
+  # maintainer-only Partner Center step (see docs/msix-store.md).
   build-msix:
     name: MSIX (x64, dev self-signed, optional)
     needs: validate
@@ -272,11 +284,11 @@ jobs:
       - name: Pack MSIX (dev self-signed) + verify contents
         run: node desktop/scripts/pack-msix.mjs --skip-build
 
-      - name: Upload MSIX (dev self-signed)
+      - name: Upload MSIX (dev self-signed, temporary identity)
         uses: actions/upload-artifact@v4
         with:
           name: msix-dev-${{ needs.validate.outputs.version }}
-          path: desktop/msix/*.msix
+          path: desktop/msix/*_DevSelfSigned.msix
           if-no-files-found: error
           retention-days: 14
 

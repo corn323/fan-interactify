@@ -1,20 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 
 <!--
-  TEMPORARY DEVELOPMENT IDENTITY — NOT a Microsoft Store identity.
+  FORMAL MICROSOFT STORE IDENTITY (Partner Center Product identity).
 
-  The Identity Name / Publisher / PublisherDisplayName below are PLACEHOLDERS
-  used only so CI and local sideload testing can build + install a
-  development-self-signed MSIX. They are NOT reserved in Partner Center and
-  must be replaced with the exact values shown by Partner Center
-  (Product management > Product identity) before any Store submission:
-    - Identity Name            (e.g. 12345Corn323.Fan-Interactify)
-    - Identity Publisher       (CN=... GUID-style DN assigned by Partner Center)
-    - Properties/PublisherDisplayName
-  See docs/msix-store.md ("需要維護者提供的 Identity 資料").
+  Values below are the reserved identity issued by Microsoft Partner Center
+  for this app (maintainer-confirmed 2026-12-15). Copy them verbatim;
+  manifest values are case-sensitive. Store ID is shown for reference only
+  and must NOT be substituted for Identity Name or Publisher:
+    - Identity Name            corn323.Fan-Interactify
+    - Identity Publisher       CN=28872353-F7BD-4081-9A07-F78441E64297
+    - PublisherDisplayName     corn323
+    - Package Family Name      corn323.Fan-Interactify_xyb6xbqgc9rce
+      (derived by Windows from Name+Publisher; reference only, never put
+      it in the Identity Name attribute)
+    - Store ID                 9PC5V0CFMT98
+    - Store URL                https://apps.microsoft.com/detail/9PC5V0CFMT98
+
+  Only pack this manifest with `pack-msix.mjs` in no-sign mode (unsigned;
+  the Microsoft Store re-signs after certification) or store-dev-sign mode
+  (dev-cert signed, LOCAL install/WACK smoke test only, never the
+  submitted artifact). Sideload/CI test packages use the separate
+  temporary identity in Package.Dev.appxmanifest. See docs/msix-store.md.
   The Version must stay in sync with Cargo workspace / desktop/package.json /
   desktop/src-tauri/tauri.conf.json as "<semver>.0" (2.0.0 -> 2.0.0.0);
-  the Release workflow validates this.
+  the Release workflow validates this. ProcessorArchitecture is templated
+  per architecture by pack-msix.mjs (x64 | arm64); keep "x64" here.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -26,14 +36,14 @@
   IgnorableNamespaces="uap uap3 rescap desktop uap10">
 
   <Identity
-    Name="FanInteractifyDevTemporary"
-    Publisher="CN=FanInteractify Dev Temporary"
+    Name="corn323.Fan-Interactify"
+    Publisher="CN=28872353-F7BD-4081-9A07-F78441E64297"
     Version="2.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>Fan-Interactify</DisplayName>
-    <PublisherDisplayName>FanInteractify Dev (Temporary)</PublisherDisplayName>
+    <PublisherDisplayName>corn323</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <uap10:PackageIntegrity>
       <uap10:Content Enforcement="on" />

@@ -8,6 +8,8 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "pack:msix": "node scripts/pack-msix.mjs",
+    "pack:msix:store": "node scripts/pack-msix.mjs --no-sign",
+    "pack:msix:store:bundle": "node scripts/pack-msix.mjs --no-sign --bundle",
     "tauri": "tauri"
   },
   "dependencies": {
