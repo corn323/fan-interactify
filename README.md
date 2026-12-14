@@ -14,7 +14,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 | 觀眾頁面 | `audience/` |
 | OBS 互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
 
-深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)。
+深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)、[隱私政策](docs/privacy-policy.md)。
 
 ## 主要功能
 
@@ -261,6 +261,7 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 - 請勿分享主播端 Token、私有 Relay 的 Host Key、完整 SDP 或 ICE Candidate 等連線資訊；回報問題時也不需要提供這些內容。
 - P2P 直連模式下，連線雙方可能看到彼此的公網 IP 與網路位址；不希望暴露時可改用 VPS Relay 模式。
 - 本專案未宣稱完成大型直播壓力測試、滲透測試或 DDoS 防護驗證；容量數字為設定上限，實際上限受主播機器、網路與 NAT 環境限制。
+- 完整隱私政策見 [Privacy Policy](docs/privacy-policy.md)（<https://github.com/corn323/fan-interactify/blob/main/docs/privacy-policy.md>），涵蓋本機處理、P2P（可能暴露雙方 IP 與 Google STUN 連線）、VPS Relay、Quick Tunnel/Cloudflare、短網址服務與第三方服務的資料流、保存期限與刪除方式；政策內容與目前程式行為一致性以該文件為準。
 
 ## 問題回報
 

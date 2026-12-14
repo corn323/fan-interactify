@@ -56,7 +56,7 @@ Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platform
 | Maintained | 近期持續有版次與維護提交（1.0.0 / 1.1.0 已發布、2.0.0 開發中） | 符合 |
 | Released | 已在 GitHub Releases 發布 V1.0.0、V1.1.0（2.0.0 發布前完成後再以正式版申請） | 符合 |
 | Documented | README 描述功能、下載與使用方式 | 符合 |
-| Privacy / system changes / uninstall | 資料傳送僅止於使用者選擇的連線（Relay / Quick Tunnel / 短網址服務），設定頁明示；概念上「未傳輸至使用者未指定系統」之聲明需揭露上述三種使用者主動行為（見下方政策草稿）；NSIS 與 MSIX 皆有標準解除安裝 | 符合（申請時提供隱私聲明文字） |
+| Privacy / system changes / uninstall | 正式隱私政策：<https://github.com/corn323/fan-interactify/blob/main/docs/privacy-policy.md>（`docs/privacy-policy.md`，2026-12-15 依 HEAD 程式碼稽核撰寫）。資料傳送皆源於操作者/觀眾的主動行為並於政策中逐項揭露：啟動所選連線模式（Quick Tunnel 經 Cloudflare、VPS Relay 經維護者 Relay、VPS P2P 經 Relay 信令＋Google STUN＋直連 DataChannel）、按下「產生短網址」送出完整加入網址、點擊外部連結；並揭露 P2P 可能暴露雙方 IP、Relay／Cloudflare／短網址服務端的處理與保存邊界（短網址伺服器與 VPS 主機層 log 不在本 repo，政策不宣稱其保存期限）。下方草稿聲明與正式政策一致（傳輸皆經使用者／操作者要求，並以正式政策連結補充例外細節）；NSIS 與 MSIX 皆有標準解除安裝（NSIS 使用者資料夾不隨解除安裝自動刪除，MSIX 套件資料隨套件移除，細節見政策 Data Deletion）。待確認：SignPath 條款要求「未指定系統」傳輸須於安裝時揭露——本程式傳輸皆為操作者主動啟動，但安裝程式目前未內建隱私告知頁，申請時需向 SignPath 確認此揭露方式是否足夠，或另加安裝告知步驟 | 符合（申請時提供正式隱私政策網址，見上方待確認項） |
 | Contributors: MFA + 角色分工 | **尚待維護者完成**：GitHub 帳號須啟用雙因素認證；角色（Authors / Reviewers / Approvers）目前為單一維護者模式（皆 `corn323`），申請時如實揭露、內部保留簽核紀錄（每版發行前人工核准簽章請求） | 待維護者操作 |
 | Code signing policy 公示於首頁 | 核准後於 README 增加「Code signing policy」章節（草稿見下）；核准前不得使用 "Free code signing provided by SignPath.io…" 等生效文字 | 待核准後啟用 |
 | Artifact configuration（metadata 強制） | 在 SignPath 專案設定：Product name = `Fan-Interactify`，Product version = 每版發行版本；上游 cloudflared 不得設定簽署規則 | 待申請時在 SignPath.io 設定 |
@@ -78,7 +78,7 @@ Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platform
 > Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 >
 > - Authors / Reviewers / Approvers：GitHub 維護者 corn323（單一維護者模式；每次簽章請求由維護者核准）
-> - Privacy policy：This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. 例外皆為操作者主動行為：使用者啟動 Quick Tunnel 時本機服務經 Cloudflare Tunnel 公開；選擇 VPS 模式時工作階段資料經維護者宣告的 Relay 中繼；按下「產生短網址」時將加入網址送交短網址服務。
+> - Privacy policy：<https://github.com/corn323/fan-interactify/blob/main/docs/privacy-policy.md>（正式政策，依目前程式行為撰寫，包含下方例外細節）。This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. 例外皆為操作者／觀眾主動行為且已於正式政策揭露：啟動 Quick Tunnel 時本機服務經 Cloudflare Tunnel 公開；選擇 VPS Relay 時工作階段資料經維護者宣告的 Relay 中繼（可能經 Cloudflare 代理）；選擇 VPS P2P 時另經 Relay 信令傳送 SDP/ICE、聯絡 Google STUN 並建立直連 DataChannel（可能暴露雙方 IP）；按下「產生短網址」時將完整加入網址（含工作階段權杖）送交短網址服務。
 
 ## GitHub Secrets / Variables 預留表
 
