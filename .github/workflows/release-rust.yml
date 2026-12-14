@@ -394,19 +394,23 @@ jobs:
           fi
           msix_file=$(find dist -maxdepth 1 -name '*.msix' -type f | head -n 1 || true)
           {
-            echo "Fan-Interactify v$VERSION (Rust stack)."
+            echo "Fan-Interactify v$VERSION（Rust 架構版）。"
+            echo
+            echo "請依你的作業系統選擇下載檔案："
             echo
             if [ "$signed" = "true" ]; then
-              echo "Windows installer: Authenticode-signed via SignPath Foundation (see docs/signing.md)."
+              echo "- **Windows（x64）桌面使用者**：下載 \`Fan-Interactify_${VERSION}_x64-setup.exe\`（NSIS 安裝包，已通過 SignPath Foundation 簽章，詳見 docs/signing.md），雙擊執行安裝即可。不需管理員權限；桌面程式執行期需要 WebView2，安裝程式會以 bootstrapper 下載安裝。"
             else
-              echo "Windows installer: UNSIGNED (Windows SmartScreen may warn). Verify the download with SHA256SUMS below; do not disable security features to install it."
+              echo "- **Windows（x64）桌面使用者**：下載 \`Fan-Interactify_${VERSION}_x64-setup.exe\`（NSIS 安裝包，未簽章），雙擊執行安裝即可。不需管理員權限；桌面程式執行期需要 WebView2，安裝程式會以 bootstrapper 下載安裝。未經 Authenticode 簽章，SmartScreen 可能顯示警告：請以本頁 SHA256SUMS.txt 核對檔案，確認來自官方來源後再點「更多資訊」→「仍要執行」；不要為了安裝而關閉 Defender、SmartScreen 或 Smart App Control。"
             fi
-            echo "Windows NSIS installer: Fan-Interactify_${VERSION}_x64-setup.exe"
             if [ -n "$msix_file" ]; then
-              echo "MSIX: $(basename "$msix_file") is a DEVELOPMENT SELF-SIGNED sideload package with a temporary placeholder identity. It is NOT trusted by Microsoft, is NOT the Microsoft Store package, and only installs after trusting its dev certificate — the NSIS installer above is the recommended GitHub download. See docs/msix-store.md."
+              echo "- **Windows（x64）進階側載驗證**：\`$(basename "$msix_file")\` 是開發用自簽 MSIX（暫時身分），未經 Microsoft 信任，也不是 Microsoft Store 上架套件；安裝前需先信任開發憑證，不建議一般使用者使用，步驟見 docs/msix-store.md。"
             fi
-            echo "Relay: fi-relay (linux-arm64 binary for Oracle A1)."
-            echo "Built by the Release (Rust stack) workflow with publish=true. Signing / download-source details: docs/signing.md"
+            echo "- **Linux ARM64 伺服器（例如 Oracle A1）**：\`fi-relay\` 是伺服器端 Rust Relay 程式，供 VPS Relay／VPS P2P 模式的中繼節點部署使用（見 docs/relay-deployment.md）；一般 Windows 桌面使用者不需要、也無法執行這個檔案，請勿下載誤用。此檔案不是桌面安裝程式，也沒有 .exe 副檔名。"
+            echo "- **macOS、Windows ARM64、Linux x64 桌面**：本次發布未提供安裝包，請勿下載上述檔案安裝。"
+            echo "- **手機觀眾**：不用安裝任何檔案，掃描直播主桌面程式顯示的 QR Code 後在瀏覽器開啟即可。"
+            echo
+            echo "簽章與各下載來源差異說明：docs/signing.md"
           } > notes.md
           echo "SIGNED=$signed" >> "$GITHUB_ENV"
           cat notes.md
@@ -426,9 +430,9 @@ jobs:
             echo "Release v$VERSION already exists"; exit 1
           fi
           if [ "${SIGNED:-false}" = "true" ]; then
-            title="Fan-Interactify v$VERSION (Rust stack)"
+            title="Fan-Interactify v$VERSION（Rust 架構版）"
           else
-            title="Fan-Interactify v$VERSION (Rust stack, unsigned)"
+            title="Fan-Interactify v$VERSION（Rust 架構版，未簽章）"
           fi
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
