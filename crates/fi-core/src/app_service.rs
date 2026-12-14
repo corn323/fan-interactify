@@ -1,0 +1,1275 @@
+//! App orchestration: service lifecycle, settings, tunnel and transport wiring.
+//! The Tauri shell calls these methods; events fan out to state subscribers.
+use fi_protocol::{AppSettings, ConnectionMode, LiveSnapshot, TransportState, VpsLinkStatus};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+/// Upper bound for the graceful half of `shutdown()` before the forced
+/// cleanup path runs. Quit must never hang forever on a stuck task.
+const SHUTDOWN_GRACEFUL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Bound for the graceful half of server-task stop: `axum::serve` gets
+/// this long to close its listener and return on its own after the
+/// shutdown signal; past it the task is aborted (and still awaited), so
+/// stop always terminates with the listener actually dropped.
+const SERVER_GRACEFUL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+use crate::assets::WavingItemStore;
+use crate::database::AppDatabase;
+use crate::live_state::LiveState;
+use crate::servers::{ServerCtx, LOCAL_PORT, PUBLIC_PORT};
+use crate::session_token::SessionToken;
+use crate::settings::{SettingsPatch, SettingsStore};
+use crate::short_url::{ShortUrlManager, ShortUrlState};
+use crate::tunnel::{TunnelManager, TunnelUpdate};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceState {
+    pub status: String, // stopped|starting|running|stopping|error
+    pub public_port: u16,
+    pub local_port: u16,
+    pub started_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl Default for ServiceState {
+    fn default() -> Self {
+        Self {
+            status: "stopped".into(),
+            public_port: PUBLIC_PORT,
+            local_port: LOCAL_PORT,
+            started_at: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelState {
+    pub status: String, // disabled|starting|online|reconnecting|error
+    pub public_url: Option<String>,
+    pub started_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl Default for TunnelState {
+    fn default() -> Self {
+        Self {
+            status: "disabled".into(),
+            public_url: None,
+            started_at: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRuntimeState {
+    pub service: ServiceState,
+    pub tunnel: TunnelState,
+    pub transport: TransportState,
+    pub short_url: ShortUrlState,
+    pub device_count: usize,
+    pub relay_available: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppVersionInfo {
+    pub app: String,
+    pub tauri: String,
+    pub webview: String,
+    pub rust: String,
+}
+
+pub struct AppPaths {
+    pub user_data_dir: PathBuf,
+    pub audience_dir: PathBuf,
+    pub interaction_dir: PathBuf,
+    pub simulator_dir: PathBuf,
+    pub classic_dir: PathBuf,
+    pub cloudflared_binary: String,
+    pub legacy_db_candidates: Vec<PathBuf>,
+    pub dev_mode: bool,
+    /// Public (audience) local port to bind. Production uses
+    /// `servers::PUBLIC_PORT` (3001); `0` requests an ephemeral port
+    /// (integration tests), with the bound port published in
+    /// `ServiceState.public_port` / `ServerCtx` after binding.
+    pub public_port: u16,
+    /// Local control/OBS port to bind (production: 3002; `0` = ephemeral).
+    pub local_port: u16,
+}
+
+pub struct AppService {
+    settings: Arc<SettingsStore>,
+    waving: Arc<WavingItemStore>,
+    live: LiveState,
+    token: Arc<SessionToken>,
+    db: Arc<AppDatabase>,
+    short_url: Arc<ShortUrlManager>,
+    tunnel: Arc<TunnelManager>,
+    relay_endpoints: Vec<fi_transport::RelayEndpoint>,
+    service: Mutex<ServiceState>,
+    tunnel_state: Mutex<TunnelState>,
+    transport: Mutex<TransportState>,
+    active_mode: Mutex<ConnectionMode>,
+    ctx: ServerCtx,
+    server_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Graceful-shutdown signal for the current server generation:
+    /// flipping it lets each `axum::serve` future close its listener and
+    /// return on its own; `stop_server_tasks` awaits that completion
+    /// (abort only as a bounded fallback), so a stopped service can
+    /// never leave a listener behind a merely-aborted task.
+    server_shutdown: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    /// Requested bind ports from `AppPaths` (production 3001/3002, tests
+    /// may use 0 = ephemeral). The *actual* bound ports are published to
+    /// `ServiceState`/`ServerCtx` after each successful bind.
+    cfg_public_port: u16,
+    cfg_local_port: u16,
+    vps_handle: Mutex<Option<fi_transport::VpsTransportHandle>>,
+    state_subs: Mutex<Vec<mpsc::Sender<AppRuntimeState>>>,
+    qr_cache: Mutex<Option<(String, String)>>,
+    transport_rx: Mutex<Option<mpsc::Receiver<fi_transport::HostEvent>>>,
+    transport_pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Serializes every lifecycle operation (start/stop/restart/set-mode/
+    /// quit shutdown) so concurrent calls queue instead of racing the
+    /// servers, tunnel child and VPS handle. Internal `*_locked` helpers
+    /// assume the guard is held and never re-acquire it.
+    lifecycle: tokio::sync::Mutex<()>,
+    /// Set once shutdown begins; start-type operations then refuse to create
+    /// new servers/transports (checked again after every long await).
+    shutting_down: AtomicBool,
+}
+
+/// Runtime-free display push: safe to call from Tauri's main thread.
+/// Returns false (update dropped, next change re-pushes full state) when
+/// the channel is full or closed.
+fn try_push_display(
+    tx: &mpsc::Sender<fi_transport::DisplayUpdate>,
+    update: fi_transport::DisplayUpdate,
+) -> bool {
+    match tx.try_send(update) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("display push dropped: {e}");
+            false
+        }
+    }
+}
+
+/// Graceful-shutdown future for one `axum::serve` task: resolves when
+/// the shared watch flag flips (or the sender is dropped).
+async fn server_graceful_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow_and_update() {
+        return;
+    }
+    let _ = rx.changed().await;
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl AppService {
+    pub fn new(paths: AppPaths, tunnel_updates: mpsc::Sender<TunnelUpdate>) -> Arc<Self> {
+        let user_data = paths.user_data_dir.clone();
+        let db_file = user_data.join("fan-interactify.db");
+        let backup_dir = user_data.join("legacy-backups");
+        let db = Arc::new(
+            AppDatabase::open(
+                &db_file.to_string_lossy(),
+                &paths.legacy_db_candidates,
+                Some(&backup_dir),
+            )
+            .expect("open app database"),
+        );
+        let waving_assets_dir = user_data.join("waving-items");
+        // Settings needs asset existence before waving store exists; build
+        // store first with a settings closure wired after construction.
+        let settings = Arc::new(SettingsStore::new(db.clone(), {
+            let dir = waving_assets_dir.clone();
+            move |id: &str| dir.join(id).is_file()
+        }));
+        settings.initialize();
+        let waving = Arc::new(WavingItemStore::new(
+            paths.classic_dir.clone(),
+            waving_assets_dir.clone(),
+            {
+                let s = settings.clone();
+                move || s.get().waving_item.clone()
+            },
+        ));
+        let live = LiveState::default();
+        let token = Arc::new(SessionToken::new());
+        let ctx = ServerCtx {
+            live: live.clone(),
+            waving: waving.clone(),
+            token: token.clone(),
+            public_url: Arc::new(Mutex::new(None)),
+            audience_dir: paths.audience_dir.clone(),
+            interaction_dir: paths.interaction_dir.clone(),
+            simulator_dir: paths.simulator_dir.clone(),
+            dev_mode: paths.dev_mode,
+            last_snapshot: Arc::new(Mutex::new(live.snapshot())),
+            public_port: Arc::new(std::sync::atomic::AtomicU16::new(paths.public_port)),
+            local_port: Arc::new(std::sync::atomic::AtomicU16::new(paths.local_port)),
+        };
+        let tunnel = TunnelManager::new(
+            paths.cloudflared_binary.clone(),
+            paths.public_port,
+            tunnel_updates,
+        );
+        let endpoints = fi_transport::resolve_relay_endpoints();
+        let relay_available = !endpoints.is_empty();
+        let _ = relay_available;
+        Arc::new(Self {
+            settings,
+            waving,
+            live,
+            token,
+            db,
+            short_url: Arc::new(ShortUrlManager::new()),
+            tunnel,
+            relay_endpoints: endpoints,
+            service: Mutex::new(ServiceState {
+                public_port: paths.public_port,
+                local_port: paths.local_port,
+                ..ServiceState::default()
+            }),
+            tunnel_state: Mutex::new(TunnelState::default()),
+            transport: Mutex::new(TransportState::default()),
+            active_mode: Mutex::new(ConnectionMode::Quick),
+            ctx,
+            server_tasks: Mutex::new(Vec::new()),
+            server_shutdown: Mutex::new(None),
+            cfg_public_port: paths.public_port,
+            cfg_local_port: paths.local_port,
+            vps_handle: Mutex::new(None),
+            state_subs: Mutex::new(Vec::new()),
+            qr_cache: Mutex::new(None),
+            transport_rx: Mutex::new(None),
+            transport_pump_task: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+        })
+    }
+
+    pub fn relay_available(&self) -> bool {
+        !self.relay_endpoints.is_empty()
+    }
+
+    pub fn get_state(&self) -> AppRuntimeState {
+        AppRuntimeState {
+            service: self.service.lock().unwrap().clone(),
+            tunnel: self.tunnel_state.lock().unwrap().clone(),
+            transport: self.transport.lock().unwrap().clone(),
+            short_url: self.short_url.get_state(),
+            device_count: self.live.count(),
+            relay_available: self.relay_available(),
+            updated_at: now_ms(),
+        }
+    }
+
+    pub fn subscribe_state(&self) -> mpsc::Receiver<AppRuntimeState> {
+        let (tx, rx) = mpsc::channel(32);
+        self.state_subs.lock().unwrap().push(tx);
+        rx
+    }
+
+    pub fn subscribe_live(&self) -> mpsc::Receiver<LiveSnapshot> {
+        self.live.subscribe()
+    }
+
+    fn emit_state(&self) {
+        let st = self.get_state();
+        for tx in self.state_subs.lock().unwrap().iter() {
+            let _ = tx.try_send(st.clone());
+        }
+    }
+
+    pub fn get_settings(&self) -> AppSettings {
+        self.settings.get()
+    }
+
+    pub fn short_url_state(&self) -> ShortUrlState {
+        self.short_url.get_state()
+    }
+
+    pub fn save_settings(&self, patch: SettingsPatch) -> Result<AppSettings, String> {
+        let waving_changed = patch.waving_item.is_some();
+        let out = self.settings.save(patch)?;
+        if waving_changed {
+            self.waving.notify_changed();
+            if let Some(id) = &out.waving_item.custom_asset_id.clone() {
+                self.waving.prune_unused(Some(id));
+            } else {
+                // keep behavior parity: prune when switching away handled by store callers;
+                let _ = self.waving.prune_unused(None);
+            }
+            self.push_display_to_vps();
+        }
+        self.emit_state();
+        Ok(out)
+    }
+
+    pub fn reset_settings(&self) -> AppSettings {
+        let out = self.settings.reset();
+        self.waving.notify_changed();
+        self.waving.prune_unused(None);
+        self.push_display_to_vps();
+        self.emit_state();
+        out
+    }
+
+    /// Clear imported legacy device rows. Returns the deleted row count
+    /// (0 is a successful no-op) and propagates database errors so the UI
+    /// never reports success for a failed delete.
+    pub fn clear_legacy(&self) -> Result<usize, String> {
+        self.db
+            .clear_legacy_devices()
+            .map_err(|e| format!("清除舊裝置資料失敗：{e}"))
+    }
+
+    pub fn get_waving_asset_data_url(&self) -> Option<String> {
+        self.waving.read_renderer_asset_data_url()
+    }
+
+    pub fn import_waving_image(&self, bytes: &[u8]) -> Result<AppSettings, String> {
+        let id = self.waving.write_custom_image(bytes)?;
+        let mut w = self.settings.get().waving_item;
+        w.preset = fi_protocol::WavingItemPreset::Custom;
+        w.custom_asset_id = Some(id.clone());
+        let out = self.save_settings(SettingsPatch {
+            theme: None,
+            waving_item: Some(w),
+            tunnel_mode: None,
+            present_keys: vec!["wavingItem".into()],
+        })?;
+        Ok(out)
+    }
+
+    pub fn get_join_url(&self) -> Option<String> {
+        self.ctx.join_url()
+    }
+
+    pub fn get_qr_code(&self) -> Option<String> {
+        let url = self.get_join_url()?;
+        {
+            let cache = self.qr_cache.lock().unwrap();
+            if let Some((u, d)) = cache.as_ref() {
+                if u == &url {
+                    return Some(d.clone());
+                }
+            }
+        }
+        let data_url = crate::qr::qr_data_url(&url).ok()?;
+        *self.qr_cache.lock().unwrap() = Some((url, data_url.clone()));
+        Some(data_url)
+    }
+
+    pub async fn generate_short_url(&self, force: bool) -> ShortUrlState {
+        let target = self.get_join_url();
+        let st = self.short_url.ensure(target, force).await;
+        self.emit_state();
+        st
+    }
+
+    pub fn clear_devices(&self) -> AppRuntimeState {
+        self.live.clear();
+        self.emit_state();
+        self.get_state()
+    }
+
+    /// Single writer for the served public URL: keeps the QR cache and
+    /// OBS `/live` subscribers in lockstep with `ctx.public_url` so the
+    /// settings QR, the OBS QR and the actual join URL can never diverge.
+    fn set_public_url(&self, url: Option<String>) {
+        let changed = {
+            let mut guard = self.ctx.public_url.lock().unwrap();
+            if *guard == url {
+                false
+            } else {
+                *guard = url.clone();
+                true
+            }
+        };
+        if changed {
+            *self.qr_cache.lock().unwrap() = None;
+            self.ctx.live.publish_url(url);
+        }
+    }
+
+    pub fn handle_tunnel_update(&self, u: TunnelUpdate) {
+        if u.mode != *self.active_mode.lock().unwrap() {
+            return;
+        }
+        let prev_url = self.tunnel_state.lock().unwrap().public_url.clone();
+        {
+            let mut ts = self.tunnel_state.lock().unwrap();
+            ts.status = u.status.to_string();
+            ts.public_url = u.public_url.clone();
+            ts.started_at = u.started_at;
+            ts.error = u.error.clone();
+        }
+        if u.status == "online" {
+            if let Some(url) = &u.public_url {
+                if prev_url.as_deref() != Some(url.as_str()) {
+                    self.short_url.invalidate();
+                }
+                self.set_public_url(Some(url.clone()));
+            }
+        } else {
+            // starting/reconnecting/error/disabled: the tunnel is not
+            // reachable, so the previous URL must stop being served
+            // (join URL, QR codes and the short-url target all derive
+            // from it). Short URLs die with their target.
+            self.short_url.invalidate();
+            self.set_public_url(None);
+        }
+        self.emit_state();
+    }
+
+    pub async fn start_service(self: &Arc<Self>) -> AppRuntimeState {
+        let _guard = self.lifecycle.lock().await;
+        self.start_service_locked().await
+    }
+
+    async fn start_service_locked(self: &Arc<Self>) -> AppRuntimeState {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return self.get_state();
+        }
+        {
+            let mut svc = self.service.lock().unwrap();
+            if svc.status == "running" || svc.status == "starting" {
+                // Drop before get_state(): it re-locks this same std Mutex
+                // (the previous code deadlocked on duplicate starts).
+                drop(svc);
+                return self.get_state();
+            }
+            svc.status = "starting".into();
+            svc.error = None;
+            svc.started_at = None;
+        }
+        self.token.rotate();
+        self.short_url.invalidate();
+        *self.ctx.public_url.lock().unwrap() = None;
+        *self.qr_cache.lock().unwrap() = None;
+        self.emit_state();
+
+        // Bind both servers first (fail fast with original port messages).
+        let cfg_pub = self.cfg_public_port;
+        let cfg_local = self.cfg_local_port;
+        let pub_listener = match tokio::net::TcpListener::bind(("127.0.0.1", cfg_pub)).await {
+            Ok(l) => l,
+            Err(e) => {
+                let mut svc = self.service.lock().unwrap();
+                svc.status = "error".into();
+                svc.error = Some(format!(
+                    "觀眾服務連接埠 {cfg_pub} 可能已被占用（{e}），請關閉占用程式後再試。"
+                ));
+                drop(svc);
+                self.emit_state();
+                return self.get_state();
+            }
+        };
+        let local_listener = match tokio::net::TcpListener::bind(("127.0.0.1", cfg_local)).await {
+            Ok(l) => l,
+            Err(e) => {
+                let mut svc = self.service.lock().unwrap();
+                svc.status = "error".into();
+                svc.error = Some(format!(
+                    "本機控制服務連接埠 {cfg_local} 可能已被占用（{e}），請關閉占用程式後再試。"
+                ));
+                drop(svc);
+                self.emit_state();
+                return self.get_state();
+            }
+        };
+        // Publish the actual bound ports (ephemeral when cfg was 0) so
+        // state reporting, dev-session URLs and the tunnel target all
+        // agree with the kernel-assigned ports.
+        let actual_pub = pub_listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(cfg_pub);
+        let actual_local = local_listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(cfg_local);
+        self.ctx
+            .public_port
+            .store(actual_pub, std::sync::atomic::Ordering::SeqCst);
+        self.ctx
+            .local_port
+            .store(actual_local, std::sync::atomic::Ordering::SeqCst);
+        self.tunnel.set_port(actual_pub);
+        // Quit raced the binds: drop the listeners (ports freed on drop)
+        // instead of spawning servers nobody will stop gracefully.
+        if self.shutting_down.load(Ordering::SeqCst) {
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "stopped".into();
+            svc.started_at = None;
+            drop(svc);
+            self.emit_state();
+            return self.get_state();
+        }
+        // Direct serve with cloned ctx (listener already bound). Each
+        // server gets a graceful-shutdown future tied to one shared
+        // watch flag; stop_server_tasks flips it and awaits completion.
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx_pub = self.ctx.clone();
+        let ctx_local = self.ctx.clone();
+        let graceful_pub = server_graceful_shutdown(shutdown_rx.clone());
+        let t1 = tokio::spawn(async move {
+            if let Err(e) = axum::serve(
+                pub_listener,
+                crate::servers::public_router(ctx_pub)
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(graceful_pub)
+            .await
+            {
+                tracing::warn!("public server exited with error: {e}");
+            }
+        });
+        let graceful_local = server_graceful_shutdown(shutdown_rx.clone());
+        let t2 = tokio::spawn(async move {
+            if let Err(e) = axum::serve(
+                local_listener,
+                crate::servers::local_router(ctx_local)
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(graceful_local)
+            .await
+            {
+                tracing::warn!("local server exited with error: {e}");
+            }
+        });
+        // Keep last_snapshot fresh even with no /live clients (mirrors
+        // localServer.startLiveSubscription).
+        let mut live_rx = self.live.subscribe();
+        let last_snap = self.ctx.last_snapshot.clone();
+        let mut shutdown_rx_snap = shutdown_rx;
+        let t3 = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown_rx_snap.changed() => {
+                        if changed.is_err() || *shutdown_rx_snap.borrow() {
+                            break;
+                        }
+                    }
+                    snap = live_rx.recv() => {
+                        match snap {
+                            Some(s) => *last_snap.lock().unwrap() = s,
+                            None => break,
+                        }
+                    }
+                }
+            }
+        });
+        if self.shutting_down.load(Ordering::SeqCst) {
+            for t in [t1, t2, t3] {
+                t.abort();
+                let _ = t.await;
+            }
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "stopped".into();
+            svc.started_at = None;
+            drop(svc);
+            self.emit_state();
+            return self.get_state();
+        }
+        // Register the new generation, terminating any previous one
+        // first: replacing the registry must never silently detach a
+        // live server task (dropping its JoinHandle would leave the
+        // task — and its listener — running untracked). Under the
+        // lifecycle lock the previous generation should already be
+        // drained; if it is not, it is still stopped and awaited here.
+        let old_tasks = {
+            let mut guard = self.server_tasks.lock().unwrap();
+            std::mem::replace(&mut *guard, vec![t1, t2, t3])
+        };
+        let old_shutdown = {
+            let mut guard = self.server_shutdown.lock().unwrap();
+            (*guard).replace(shutdown_tx)
+        };
+        drop(old_shutdown);
+        if !old_tasks.is_empty() {
+            tracing::warn!(
+                "start_service: terminating {} previous server task(s) before registering new generation",
+                old_tasks.len()
+            );
+            for t in old_tasks {
+                t.abort();
+                let _ = t.await;
+            }
+        }
+        {
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "running".into();
+            svc.public_port = actual_pub;
+            svc.local_port = actual_local;
+            svc.started_at = Some(now_ms());
+        }
+        self.emit_state();
+        let mode = self.settings.get().tunnel_mode;
+        *self.active_mode.lock().unwrap() = mode;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            self.stop_server_tasks().await;
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "stopped".into();
+            svc.started_at = None;
+            drop(svc);
+            self.emit_state();
+            return self.get_state();
+        }
+        self.start_transport(mode).await;
+        self.get_state()
+    }
+
+    /// Stop every local server task and wait until each has actually
+    /// ended. First the graceful-shutdown signal lets each
+    /// `axum::serve` future close its listener and return on its own;
+    /// a task that does not finish within `SERVER_GRACEFUL_TIMEOUT`
+    /// is aborted and still awaited. Either way this returns only
+    /// after the serve futures have been dropped, i.e. after the
+    /// listeners (and thus the ports) are really released — task
+    /// failures are logged instead of swallowed.
+    async fn stop_server_tasks(&self) {
+        let tasks: Vec<tokio::task::JoinHandle<()>> =
+            self.server_tasks.lock().unwrap().drain(..).collect();
+        let shutdown_tx = self.server_shutdown.lock().unwrap().take();
+        if let Some(tx) = shutdown_tx {
+            let _ = tx.send(true);
+        }
+        for mut t in tasks {
+            match tokio::time::timeout(SERVER_GRACEFUL_TIMEOUT, &mut t).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) if e.is_cancelled() => {}
+                Ok(Err(e)) => {
+                    tracing::warn!("server task failed: {e}");
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "server task did not exit gracefully within {:?}; aborting",
+                        SERVER_GRACEFUL_TIMEOUT
+                    );
+                    t.abort();
+                    match t.await {
+                        Ok(()) => {}
+                        Err(e) if e.is_cancelled() => {}
+                        Err(e) => tracing::warn!("server task failed after abort: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn stop_service(self: &Arc<Self>) -> AppRuntimeState {
+        let _guard = self.lifecycle.lock().await;
+        self.stop_service_locked().await
+    }
+
+    async fn stop_service_locked(self: &Arc<Self>) -> AppRuntimeState {
+        let already_stopped = {
+            let mut svc = self.service.lock().unwrap();
+            if svc.status == "stopped" || svc.status == "stopping" {
+                true
+            } else {
+                svc.status = "stopping".into();
+                false
+            }
+        };
+        if already_stopped {
+            // Idempotent stop: still reap any server tasks a racing force
+            // path may have left registered.
+            self.stop_server_tasks().await;
+            return self.get_state();
+        }
+        self.emit_state();
+        let mode = *self.active_mode.lock().unwrap();
+        self.stop_transport(mode).await;
+        *self.tunnel_state.lock().unwrap() = TunnelState::default();
+        *self.transport.lock().unwrap() = TransportState::default();
+        self.short_url.invalidate();
+        *self.ctx.public_url.lock().unwrap() = None;
+        self.live.clear();
+        self.stop_server_tasks().await;
+        self.token.invalidate();
+        *self.qr_cache.lock().unwrap() = None;
+        {
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "stopped".into();
+            svc.started_at = None;
+            svc.error = None;
+        }
+        self.emit_state();
+        self.get_state()
+    }
+
+    pub async fn start_tunnel(self: &Arc<Self>) -> AppRuntimeState {
+        let _guard = self.lifecycle.lock().await;
+        self.start_tunnel_locked().await
+    }
+
+    async fn start_tunnel_locked(self: &Arc<Self>) -> AppRuntimeState {
+        if self.service.lock().unwrap().status != "running" {
+            return self.start_service_locked().await;
+        }
+        let mode = self.settings.get().tunnel_mode;
+        *self.active_mode.lock().unwrap() = mode;
+        self.start_transport(mode).await;
+        self.get_state()
+    }
+
+    pub async fn restart_tunnel(self: &Arc<Self>) -> AppRuntimeState {
+        let _guard = self.lifecycle.lock().await;
+        self.restart_tunnel_locked().await
+    }
+
+    async fn restart_tunnel_locked(self: &Arc<Self>) -> AppRuntimeState {
+        if self.service.lock().unwrap().status != "running" {
+            return self.start_service_locked().await;
+        }
+        let mode = self.settings.get().tunnel_mode;
+        *self.active_mode.lock().unwrap() = mode;
+        if mode == ConnectionMode::Quick {
+            self.short_url.invalidate();
+            *self.ctx.public_url.lock().unwrap() = None;
+            {
+                let mut ts = self.tunnel_state.lock().unwrap();
+                ts.status = "starting".into();
+                ts.public_url = None;
+                ts.started_at = None;
+                ts.error = None;
+            }
+            self.emit_state();
+            self.tunnel.stop().await;
+            self.tunnel.start().await;
+            return self.get_state();
+        }
+        self.stop_transport(mode).await;
+        self.start_transport(mode).await;
+        self.get_state()
+    }
+
+    pub async fn set_tunnel_mode(
+        self: &Arc<Self>,
+        mode: ConnectionMode,
+    ) -> Result<AppRuntimeState, String> {
+        let _guard = self.lifecycle.lock().await;
+        self.set_tunnel_mode_locked(mode).await
+    }
+
+    async fn set_tunnel_mode_locked(
+        self: &Arc<Self>,
+        mode: ConnectionMode,
+    ) -> Result<AppRuntimeState, String> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err("應用程式正在結束，無法切換連線模式。".into());
+        }
+        let previous = self.settings.get().tunnel_mode;
+        if mode == previous {
+            return Ok(self.get_state());
+        }
+        if mode.is_vps() && !self.relay_available() {
+            return Err("VPS 模式尚未設定 Relay 服務，請改用一般模式。".into());
+        }
+        if self.service.lock().unwrap().status != "running" {
+            self.settings.save(SettingsPatch {
+                theme: None,
+                waving_item: None,
+                tunnel_mode: Some(mode),
+                present_keys: vec!["tunnelMode".into()],
+            })?;
+            *self.active_mode.lock().unwrap() = mode;
+            self.emit_state();
+            return Ok(self.get_state());
+        }
+        let old = *self.active_mode.lock().unwrap();
+        self.stop_transport(old).await;
+        *self.active_mode.lock().unwrap() = mode;
+        self.start_transport(mode).await;
+        let started_err = self.tunnel_state.lock().unwrap().error.clone();
+        let online = self.tunnel_state.lock().unwrap().status == "online";
+        if !online && started_err.is_some() {
+            let err = started_err.unwrap_or_else(|| "連線模式切換失敗。".into());
+            // Roll back to the previous mode (best effort) so active mode,
+            // transport and the saved setting stay consistent.
+            self.stop_transport(mode).await;
+            *self.active_mode.lock().unwrap() = old;
+            self.start_transport(old).await;
+            return Err(err);
+        }
+        self.settings.save(SettingsPatch {
+            theme: None,
+            waving_item: None,
+            tunnel_mode: Some(mode),
+            present_keys: vec!["tunnelMode".into()],
+        })?;
+        self.emit_state();
+        Ok(self.get_state())
+    }
+
+    async fn start_transport(self: &Arc<Self>, mode: ConnectionMode) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        match mode {
+            ConnectionMode::Quick => {
+                self.tunnel.start().await;
+            }
+            ConnectionMode::VpsP2p | ConnectionMode::VpsRelay => {
+                if self.relay_endpoints.is_empty() {
+                    let mut ts = self.tunnel_state.lock().unwrap();
+                    ts.status = "error".into();
+                    ts.error = Some("VPS 模式尚未設定 Relay 服務，請改用一般模式。".into());
+                    drop(ts);
+                    self.emit_state();
+                    return;
+                }
+                {
+                    let mut tr = self.transport.lock().unwrap();
+                    tr.vps = VpsLinkStatus::Connecting;
+                    tr.error = None;
+                }
+                {
+                    let mut ts = self.tunnel_state.lock().unwrap();
+                    ts.status = "starting".into();
+                    ts.public_url = None;
+                    ts.error = None;
+                }
+                self.emit_state();
+                let (tx, rx) = mpsc::channel::<fi_transport::HostEvent>(4096);
+                *self.transport_rx.lock().unwrap() = Some(rx);
+                let display = self.waving.snapshot();
+                let asset = self.current_custom_asset_bytes();
+                let cfg = fi_transport::TransportConfig {
+                    endpoints: self.relay_endpoints.clone(),
+                    mode,
+                    initial_display: display,
+                    events: tx,
+                    p2p_max_peers: fi_protocol::P2P_VIEWER_LIMIT,
+                };
+                match fi_transport::start_vps_transport(cfg).await {
+                    Ok(mut handle) => {
+                        // Quit raced session creation: tear the just-created
+                        // transport down instead of registering it.
+                        if self.shutting_down.load(Ordering::SeqCst) {
+                            handle.shutdown().await;
+                            return;
+                        }
+                        *self.vps_handle.lock().unwrap() = Some(handle);
+                        self.spawn_transport_pump();
+                        // Initial asset upload when custom.
+                        if let Some(bytes) = asset {
+                            self.push_display_to_vps_with_asset(Some(bytes));
+                        }
+                    }
+                    Err(e) => {
+                        {
+                            let mut ts = self.tunnel_state.lock().unwrap();
+                            ts.status = "error".into();
+                            ts.error = Some(e);
+                        }
+                        {
+                            let mut tr = self.transport.lock().unwrap();
+                            tr.vps = VpsLinkStatus::Error;
+                        }
+                        self.emit_state();
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stop_transport(self: &Arc<Self>, mode: ConnectionMode) {
+        match mode {
+            ConnectionMode::Quick => {
+                self.tunnel.stop().await;
+            }
+            _ => {
+                let taken_handle = self.vps_handle.lock().unwrap().take();
+                if let Some(mut h) = taken_handle {
+                    // Awaited shutdown: every node/display task ends and the
+                    // host WebSocket is released before we return.
+                    h.shutdown().await;
+                }
+                self.stop_transport_pump().await;
+                *self.ctx.public_url.lock().unwrap() = None;
+                *self.transport.lock().unwrap() = TransportState::default();
+            }
+        }
+        self.emit_state();
+    }
+
+    /// Close the event receiver slot and wait (bounded, then abort) for the
+    /// transport pump task to end, so no event forwarding outlives transport.
+    async fn stop_transport_pump(&self) {
+        if let Some(mut rx) = self.transport_rx.lock().unwrap().take() {
+            rx.close();
+        }
+        let taken_pump = self.transport_pump_task.lock().unwrap().take();
+        if let Some(mut pump) = taken_pump {
+            if tokio::time::timeout(std::time::Duration::from_secs(3), &mut pump)
+                .await
+                .is_err()
+            {
+                pump.abort();
+                let _ = pump.await;
+            }
+        }
+    }
+
+    /// App-quit shutdown: refuse new work, run the graceful stop under the
+    /// lifecycle lock, terminalize the tunnel, and — if grace expires —
+    /// fall back to [`Self::force_stop`] so quit is always bounded.
+    /// Idempotent: only the first call performs shutdown.
+    pub async fn shutdown(self: &Arc<Self>) -> Result<(), String> {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let graceful = async {
+            let _guard = self.lifecycle.lock().await;
+            self.stop_service_locked().await;
+            // stop_service used the restartable tunnel stop; terminalize it
+            // so nothing can revive cloudflared during/after quit.
+            self.tunnel.shutdown().await;
+        };
+        match tokio::time::timeout(SHUTDOWN_GRACEFUL_TIMEOUT, graceful).await {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                tracing::warn!(
+                    "graceful shutdown timed out after {:?}; forcing cleanup",
+                    SHUTDOWN_GRACEFUL_TIMEOUT
+                );
+                self.force_stop().await;
+                Err("優雅停止逾時，已強制清理背景程序。".into())
+            }
+        }
+    }
+
+    /// Bounded forced cleanup used when graceful shutdown times out (or by
+    /// the desktop quit path after its own timeout). Does not take the
+    /// lifecycle lock: every step is safe to run against a stuck lifecycle
+    /// operation because each subsystem checks `shutting_down`/terminal
+    /// state after its long awaits. Idempotent.
+    pub async fn force_stop(self: &Arc<Self>) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let taken_handle = self.vps_handle.lock().unwrap().take();
+        if let Some(mut h) = taken_handle {
+            if tokio::time::timeout(std::time::Duration::from_secs(5), h.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::warn!("forced VPS transport shutdown timed out");
+            }
+        }
+        self.stop_transport_pump().await;
+        if tokio::time::timeout(std::time::Duration::from_secs(5), self.tunnel.shutdown())
+            .await
+            .is_err()
+        {
+            tracing::warn!("forced tunnel shutdown timed out");
+        }
+        self.stop_server_tasks().await;
+        *self.tunnel_state.lock().unwrap() = TunnelState::default();
+        *self.transport.lock().unwrap() = TransportState::default();
+        self.short_url.invalidate();
+        *self.ctx.public_url.lock().unwrap() = None;
+        self.live.clear();
+        self.token.invalidate();
+        *self.qr_cache.lock().unwrap() = None;
+        {
+            let mut svc = self.service.lock().unwrap();
+            svc.status = "stopped".into();
+            svc.started_at = None;
+            svc.error = None;
+        }
+        self.emit_state();
+    }
+
+    fn spawn_transport_pump(self: &Arc<Self>) {
+        if let Some(old) = self.transport_pump_task.lock().unwrap().take() {
+            old.abort();
+        }
+        let this = self.clone();
+        let pump = tokio::spawn(async move {
+            loop {
+                let rx_opt = {
+                    let mut guard = this.transport_rx.lock().unwrap();
+                    guard.take()
+                };
+                let Some(mut rx) = rx_opt else { return };
+                while let Some(ev) = rx.recv().await {
+                    this.handle_host_event(ev).await;
+                }
+                // Receiver consumed (stop) or replaced; loop to pick new one
+                // only if transport still active.
+                if this.vps_handle.lock().map(|g| g.is_some()).unwrap_or(false) {
+                    continue;
+                }
+                return;
+            }
+        });
+        *self.transport_pump_task.lock().unwrap() = Some(pump);
+    }
+
+    async fn handle_host_event(self: &Arc<Self>, ev: fi_transport::HostEvent) {
+        use fi_protocol::AudienceEvent;
+        use fi_transport::HostEvent;
+        match ev {
+            HostEvent::Transport(st) => {
+                *self.transport.lock().unwrap() = st.clone();
+                if st.vps == VpsLinkStatus::Online {
+                    let mut ts = self.tunnel_state.lock().unwrap();
+                    if ts.status != "online" {
+                        ts.status = "online".into();
+                        ts.started_at = Some(now_ms());
+                        ts.error = None;
+                    }
+                }
+                self.emit_state();
+            }
+            HostEvent::JoinUrl(url) => {
+                // Single writer: QR cache + OBS subscribers follow.
+                self.set_public_url(url.clone());
+                {
+                    let mut ts = self.tunnel_state.lock().unwrap();
+                    ts.public_url = url.clone();
+                    if url.is_some() {
+                        ts.status = "online".into();
+                        ts.started_at = Some(now_ms());
+                        ts.error = None;
+                    }
+                }
+                self.emit_state();
+            }
+            HostEvent::JoinToken(tok) => match tok {
+                Some(t) => self.token.adopt(&t),
+                None => self.token.invalidate(),
+            },
+            HostEvent::ClientJoined { client_id } => {
+                if !self.live.has(&client_id) {
+                    let _ = self.live.add_device_with_id(&client_id);
+                }
+                self.emit_state();
+            }
+            HostEvent::ClientLeft { client_id } => {
+                self.live.remove(&client_id);
+                self.emit_state();
+            }
+            HostEvent::Audience {
+                client_id, event, ..
+            } => match event {
+                AudienceEvent::Motion { gamma, .. } => {
+                    if gamma.is_finite() && (-180.0..=180.0).contains(&gamma) {
+                        self.live.update_gamma(&client_id, gamma);
+                    }
+                }
+                AudienceEvent::Heartbeat { .. } => self.live.touch(&client_id),
+                AudienceEvent::Bye { .. } => {
+                    self.live.remove(&client_id);
+                }
+            },
+        }
+    }
+
+    fn current_custom_asset_bytes(&self) -> Option<Vec<u8>> {
+        let s = self.settings.get().waving_item;
+        if s.preset == fi_protocol::WavingItemPreset::Custom {
+            self.waving.read_current().map(|(b, _)| b)
+        } else {
+            None
+        }
+    }
+
+    fn push_display_to_vps(&self) {
+        self.push_display_to_vps_with_asset(None);
+    }
+
+    fn push_display_to_vps_with_asset(&self, asset_override: Option<Vec<u8>>) {
+        let sender = {
+            let handle = self.vps_handle.lock().unwrap();
+            handle.as_ref().map(|h| h.display_sender())
+        };
+        if let Some(tx) = sender {
+            let display = self.waving.snapshot();
+            let asset = match asset_override {
+                Some(b) => Some(b),
+                None => self.current_custom_asset_bytes(),
+            };
+            // NOTE: this runs on Tauri's main thread from the sync
+            // `save_settings` command, where there is no Tokio runtime
+            // context — `tokio::spawn` here panics ("there is no reactor
+            // running") and aborts the whole app. `try_send` needs no
+            // runtime; dropping one update when the channel is full is
+            // safe because the next change pushes a fresh full snapshot.
+            let _ = try_push_display(&tx, fi_transport::DisplayUpdate { display, asset });
+        }
+    }
+
+    pub fn version_info(&self) -> AppVersionInfo {
+        AppVersionInfo {
+            app: env!("CARGO_PKG_VERSION").to_string(),
+            tauri: "2.x".into(),
+            webview: "system".into(),
+            rust: "1".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_service(tag: &str) -> (Arc<AppService>, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fi-core-svctest-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let svc = AppService::new(
+            AppPaths {
+                user_data_dir: dir.clone(),
+                audience_dir: dir.clone(),
+                interaction_dir: dir.clone(),
+                simulator_dir: dir.clone(),
+                classic_dir: dir.clone(),
+                cloudflared_binary: "nonexistent-cloudflared".into(),
+                legacy_db_candidates: vec![],
+                dev_mode: true,
+                public_port: 0,
+                local_port: 0,
+            },
+            tx,
+        );
+        (svc, dir)
+    }
+
+    #[test]
+    fn try_push_display_works_without_tokio_runtime() {
+        // Regression: save_settings runs on Tauri's main thread with no
+        // Tokio reactor; the previous tokio::spawn push panicked there and
+        // aborted the app when changing waving settings during VPS mode.
+        let (tx, mut rx) = mpsc::channel::<fi_transport::DisplayUpdate>(4);
+        let display = fi_protocol::DisplayPayload {
+            preset: fi_protocol::WavingItemPreset::Classic,
+            color: "#d8b36a".into(),
+            size: 1.4,
+            swing_amplitude: 0.6,
+            image_url: String::new(),
+            version: 2,
+        };
+        assert!(try_push_display(
+            &tx,
+            fi_transport::DisplayUpdate {
+                display,
+                asset: None,
+            },
+        ));
+        let got = rx.try_recv().expect("update queued");
+        assert_eq!(got.display.color, "#d8b36a");
+    }
+
+    #[tokio::test]
+    async fn tunnel_url_change_keeps_qr_obs_and_short_url_consistent() {
+        let (svc, dir) = test_service("urlconsistency");
+        svc.token.rotate();
+        let mut url_rx = svc.ctx.live.subscribe_url();
+        let upd = |status: &'static str, url: Option<&str>| TunnelUpdate {
+            status,
+            public_url: url.map(str::to_string),
+            started_at: Some(now_ms()),
+            error: None,
+            mode: ConnectionMode::Quick,
+        };
+
+        svc.handle_tunnel_update(upd("online", Some("https://one.trycloudflare.com")));
+        let join1 = svc.get_join_url().expect("join url after online");
+        assert!(join1.starts_with("https://one.trycloudflare.com/?t="));
+        let qr1 = svc.get_qr_code().expect("qr after online");
+        svc.short_url.set_state(ShortUrlState {
+            status: "ready".into(),
+            url: Some("https://shorten.corn323.com/abc".into()),
+            target: Some(join1.clone()),
+            error: None,
+        });
+
+        // Re-emitting the same URL changes nothing: short URL survives
+        // and the QR image is byte-identical.
+        svc.handle_tunnel_update(upd("online", Some("https://one.trycloudflare.com")));
+        assert_eq!(svc.short_url_state().status, "ready");
+        assert_eq!(svc.get_qr_code().unwrap(), qr1);
+
+        // A genuinely new tunnel URL invalidates the short URL (its
+        // target is gone) and regenerates the QR from the new join URL.
+        svc.handle_tunnel_update(upd("online", Some("https://two.trycloudflare.com")));
+        assert_eq!(svc.short_url_state().status, "idle");
+        let join2 = svc.get_join_url().unwrap();
+        assert!(join2.starts_with("https://two.trycloudflare.com/?t="));
+        let qr2 = svc.get_qr_code().unwrap();
+        assert_ne!(qr2, qr1, "QR must encode the new join URL");
+
+        // Tunnel down (reconnecting): no stale join URL may be served to
+        // the settings QR, OBS QR or short-url creation.
+        svc.handle_tunnel_update(upd("reconnecting", None));
+        assert_eq!(svc.get_join_url(), None);
+        assert_eq!(svc.get_qr_code(), None);
+        assert_eq!(svc.short_url_state().status, "idle");
+
+        // OBS subscribers observed exactly the URL transitions (the
+        // duplicate "online" publish was deduplicated).
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
+                .await
+                .unwrap(),
+            Some(Some("https://one.trycloudflare.com".to_string()))
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
+                .await
+                .unwrap(),
+            Some(Some("https://two.trycloudflare.com".to_string()))
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
+                .await
+                .unwrap(),
+            Some(None)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_legacy_propagates_db_error_and_reports_count() {
+        let (svc, dir) = test_service("clearlegacy");
+        // Empty: Ok(0), not an error.
+        assert_eq!(svc.clear_legacy().unwrap(), 0);
+        // Force a SQL error by dropping the table through a second
+        // connection to the same file, then prove the failure reaches the
+        // caller (never a fake success).
+        {
+            let conn = rusqlite::Connection::open(&svc.db.file).unwrap();
+            conn.execute("DROP TABLE legacy_device_data", []).unwrap();
+        }
+        let err = svc.clear_legacy().unwrap_err();
+        assert!(err.contains("清除舊裝置資料失敗"), "err: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

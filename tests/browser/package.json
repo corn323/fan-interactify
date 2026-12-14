@@ -1,0 +1,14 @@
+{
+  "name": "fan-interactify-audience-e2e",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Audience/Bootstrap real-browser failover E2E against two local Rust relays.",
+  "scripts": {
+    "e2e": "node audience-failover-e2e.mjs"
+  },
+  "dependencies": {
+    "@playwright/test": "^1.65.2",
+    "ws": "^8.23.2"
+  }
+}

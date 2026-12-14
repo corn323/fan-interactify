@@ -1,0 +1,225 @@
+name: Release (Rust stack, unsigned artifacts)
+
+# Manual-only. Default produces unsigned artifacts + checksums and does NOT
+# create a GitHub Release. Set publish=true only after explicit approval.
+# This workflow never creates a version tag on its own and never claims a
+# signed/trusted artifact while signing secrets are absent.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semver matching Cargo workspace + desktop/package.json (no v prefix)
+        required: true
+        type: string
+      publish:
+        description: Create a GitHub Release (default false = artifacts only)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate version matches manifests
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Version must be semver X.Y.Z" >&2; exit 1
+          fi
+          ws_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          pkg_version=$(node -p "require('./desktop/package.json').version")
+          if [ "$VERSION" != "$ws_version" ] || [ "$VERSION" != "$pkg_version" ]; then
+            echo "version mismatch: input=$VERSION workspace=$ws_version desktop=$pkg_version" >&2; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "unsigned-release version=$VERSION"
+
+  build-windows:
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Quick Tunnel must ship in the artifact: pinned download, then strict
+      # staging (missing binary or SHA256 mismatch fails the release build).
+      # Cache holds only the pinned binary; downloader + strict staging
+      # re-verify SHA256 on every run.
+      - name: Cache cloudflared (pinned version)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      # liveStickInteractionPage/ is generated (gitignored), not tracked.
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      - name: Verify staged cloudflared runs
+        shell: pwsh
+        run: |
+          & desktop/resources/bin/cloudflared.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Tauri NSIS installer (unsigned)
+        working-directory: desktop
+        run: npm run tauri build -- --bundles nsis
+        env:
+          # Reserved for future Authenticode signing (see signing.md).
+          # Absent secrets => unsigned artifact, CI must still pass.
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      - name: Verify NSIS installer contains cloudflared
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          if (-not $installer) {
+            Write-Error "NSIS installer not found under target/release/bundle/nsis/"
+            exit 1
+          }
+          $sevenZip = @(
+            "$env:ProgramFiles\7-Zip\7z.exe",
+            "${env:ProgramFiles(x86)}\7-Zip\7z.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($sevenZip) {
+            $listing = & $sevenZip l $installer.FullName
+            Write-Output $listing
+            if (($listing -join "`n") -notmatch 'cloudflared\.exe') {
+              Write-Error "cloudflared.exe not found inside $($installer.Name)"
+              exit 1
+            }
+          } else {
+            $bytes = [IO.File]::ReadAllBytes($installer.FullName)
+            $text = [Text.Encoding]::Latin1.GetString($bytes)
+            if ($text -notmatch 'cloudflared\.exe') {
+              Write-Error "cloudflared.exe not found (byte scan) inside $($installer.Name)"
+              exit 1
+            }
+          }
+          Write-Output "cloudflared.exe confirmed inside installer"
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ needs.validate.outputs.version }}
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-relay-arm64:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, aarch64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      # Identical ARM64 cross environment to rust-ci.yml's relay-arm64
+      # job: gcc-aarch64-linux-gnu plus libc6-dev-arm64-cross (the
+      # package providing Scrt1.o/crti.o for the aarch64 sysroot;
+      # skipped by --no-install-recommends it caused Run #14's
+      # "cannot find Scrt1.o/crti.o" link failure).
+      - name: Install ARM64 cross linker + libc development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          aarch64-linux-gnu-gcc --print-sysroot
+          for f in Scrt1.o crti.o; do
+            p="$(aarch64-linux-gnu-gcc -print-file-name="$f")"
+            echo "$f -> $p"
+            test -f "$p"
+          done
+
+      - name: Build fi-relay (release, aarch64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+        run: cargo build --release -p fi-relay --target aarch64-unknown-linux-gnu --locked
+
+      # ELF/cross-compile check only; not an Oracle A1 on-device verification.
+      - name: Verify binary architecture
+        run: |
+          file target/aarch64-unknown-linux-gnu/release/fi-relay
+          file target/aarch64-unknown-linux-gnu/release/fi-relay | grep -q "ARM aarch64"
+
+      - name: Upload relay binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: fi-relay-linux-arm64-${{ needs.validate.outputs.version }}
+          path: target/aarch64-unknown-linux-gnu/release/fi-relay
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: inputs.publish
+    needs: [validate, build-windows, build-relay-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: '*'
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create GitHub Release (explicit opt-in only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "Release v$VERSION already exists"; exit 1
+          fi
+          gh release create "v$VERSION" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Fan-Interactify v$VERSION (Rust stack, unsigned)" \
+            --notes "Unsigned artifacts (Windows SmartScreen may warn). Built by Release (Rust stack) workflow with publish=true. Relay: linux-arm64 binary for Oracle A1. See docs/signing.md."

@@ -1,0 +1,548 @@
+name: Rust CI (new stack)
+
+# The only CI workflow: Rust workspace + Svelte/Tauri desktop + Rust Relay.
+#
+# Job split (why):
+# - rust-core runs on windows+ubuntu WITHOUT the Tauri desktop crate, so the
+#   Ubuntu runner needs no GTK/WebKit system packages (previous failure:
+#   "glib-2.0 was not found" from `cargo clippy --workspace`).
+# - fan-interactify-desktop is clippy/build-verified on windows-latest in the
+#   desktop-windows job, where Tauri's Windows prerequisites exist and where
+#   bundle resources are staged BEFORE any cargo/tauri command runs
+#   (previous failure: tauri-build "resource path ..\resources\interactionPage
+#   doesn't exist" because staging only happened in the packaging job).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Docs-only gate: when every changed file is under docs/ or a *.md,
+  # the expensive jobs below (desktop-windows, desktop-e2e-windows,
+  # relay-arm64) are skipped. Fail-open: any detection problem means
+  # "not docs-only" and everything runs. Skipped jobs report as
+  # skipped (passing) for branch-protection purposes.
+  changes:
+    name: Detect docs-only changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute docs_only
+        id: detect
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          base="${PR_BASE_SHA:-$BEFORE_SHA}"
+          files=""
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git rev-parse --verify "$base" >/dev/null 2>&1; then
+            files=$(git diff --name-only "$base...$HEAD_SHA" || true)
+          else
+            files=$(git diff --name-only HEAD~1...HEAD 2>/dev/null || true)
+          fi
+          docs_only=false
+          if [ -n "$files" ]; then
+            docs_only=true
+            while IFS= read -r f; do
+              case "$f" in
+                docs/*|*.md) ;;
+                *) docs_only=false ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+          echo "changed files:"; echo "$files"
+
+  fmt:
+    name: cargo fmt check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+  rust-core:
+    name: clippy+test core crates (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: core-${{ matrix.os }}
+
+      # Pure-Rust crates only: fi-protocol / fi-core / fi-relay / fi-transport.
+      # The Tauri desktop crate is intentionally excluded here (see header)
+      # and is checked on Windows in the desktop-windows job below.
+      - name: Clippy core crates (warnings denied)
+        run: cargo clippy -p fi-protocol -p fi-core -p fi-relay -p fi-transport --locked --all-targets -- -D warnings
+
+      - name: Unit + integration tests (core crates)
+        run: cargo test -p fi-protocol -p fi-core -p fi-relay -p fi-transport --locked
+
+      # Host WebRTC answerer interop (fake relay + webrtc-rs offerer).
+      # The desktop crate enables this feature in production builds.
+      - name: P2P WebRTC transport tests (fi-transport/p2p-webrtc)
+        run: cargo test -p fi-transport --features p2p-webrtc --locked
+
+  frontend:
+    name: Svelte check + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check (svelte-check)
+        run: npm run check
+
+      - name: Build frontend
+        run: npm run build
+
+  relay-arm64:
+    name: Relay ARM64 build (Oracle A1 target, cross-compile only)
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, aarch64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      # gcc-aarch64-linux-gnu alone is not enough with
+      # --no-install-recommends: libc6-dev-arm64-cross (normally only a
+      # Recommends) provides the ARM64 Scrt1.o/crti.o/libc the linker
+      # needs. Run #14 failed with "cannot find Scrt1.o/crti.o" because
+      # that package was skipped, leaving only the x86_64 host libc.
+      # release-rust.yml installs the identical set so a Release build
+      # cannot fail here later. The -print-file-name checks fail loudly
+      # (rather than at link time) if the sysroot files are missing.
+      - name: Install ARM64 cross linker + libc development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          aarch64-linux-gnu-gcc --print-sysroot
+          for f in Scrt1.o crti.o; do
+            p="$(aarch64-linux-gnu-gcc -print-file-name="$f")"
+            echo "$f -> $p"
+            test -f "$p"
+          done
+
+      - name: Rust cache (aarch64)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-relay
+
+      # Cross-compilation + ELF check only. This does NOT verify the binary
+      # runs on Oracle A1 hardware; on-device verification is a separate,
+      # still-pending step (see docs/relay-deployment.md).
+      - name: Build fi-relay for aarch64-unknown-linux-gnu (release)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+        run: cargo build --release -p fi-relay --target aarch64-unknown-linux-gnu --locked
+
+      - name: Verify binary architecture
+        run: |
+          file target/aarch64-unknown-linux-gnu/release/fi-relay
+          file target/aarch64-unknown-linux-gnu/release/fi-relay | grep -q "ARM aarch64"
+
+      - name: Upload ARM64 relay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fi-relay-linux-arm64
+          path: target/aarch64-unknown-linux-gnu/release/fi-relay
+          if-no-files-found: error
+          retention-days: 7
+
+  audience-browser-e2e:
+    # Real-browser acceptance (not an HTTP mock): Playwright Chromium loads
+    # the actual audience/bootstrap/OBS pages against two local release
+    # fi-relay processes and exercises failover, credential refresh,
+    # bootstrap probing, custom-asset loading and dual-down states
+    # (16 checks in tests/browser/audience-failover-e2e.mjs).
+    # Ubuntu is used because the harness is platform-correct there
+    # (FAN_E2E_RELAY_BIN / process.platform binary name) and Playwright
+    # Chromium runs headless with --with-deps on the clean runner.
+    # Dependencies (@playwright/test, ws) come from the standalone
+    # tests/browser npm project; there is no root npm project anymore.
+    name: Audience browser failover E2E (Chromium + dual Rust relay)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
+
+      - name: Install E2E harness dependencies
+        working-directory: tests/browser
+        run: npm ci
+
+      # Browser binaries are keyed by the @playwright/test version in
+      # the lockfile; a cache hit skips the (large) Chromium download
+      # while --with-deps still installs system libraries each run.
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: .pw-browsers
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('tests/browser/package-lock.json') }}
+
+      - name: Install Playwright Chromium (+ system deps)
+        working-directory: tests/browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: audience-e2e
+
+      - name: Build release fi-relay
+        run: cargo build --release -p fi-relay --locked
+
+      - name: Run audience failover browser E2E
+        env:
+          FAN_E2E_RELAY_BIN: target/release/fi-relay
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+        run: node tests/browser/audience-failover-e2e.mjs
+
+      # Real-Chromium multi-tab negotiation identity: sessionStorage
+      # isolation, opener-copy semantics, shared-IndexedDB sequence
+      # monotonicity across tabs, and identity rotation after a
+      # selective counters-database reset (localStorage + marker DB).
+      - name: Run audience multi-tab browser E2E
+        env:
+          FAN_E2E_RELAY_BIN: target/release/fi-relay
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+        run: node tests/browser/audience-multitab-test.mjs
+
+  desktop-windows:
+    name: Tauri desktop clippy/build + NSIS with cloudflared (unsigned)
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-windows
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Quick Tunnel is a core mode: the installer MUST ship a hash-verified
+      # cloudflared. Download with the existing pinned downloader (reuses a
+      # correct cached copy), then stage resources in STRICT mode: missing
+      # binary or SHA256 mismatch fails the job here, never warns-and-ships.
+      # The cache only ever holds the pinned binary; both the downloader
+      # (hash compare) and strict staging re-verify SHA256 on every run,
+      # so a cache hit never skips verification.
+      - name: Cache cloudflared (pinned version)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      # liveStickInteractionPage/ is generated (gitignored); prove a fresh
+      # clone builds without a leftover copy before staging resources.
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage Tauri resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      - name: Verify staged cloudflared runs
+        shell: pwsh
+        run: |
+          & desktop/resources/bin/cloudflared.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # No separate frontend build step here: tauri.build's
+      # beforeBuildCommand (prepare-resources + npm run build) runs it
+      # inside the NSIS build below, and the standalone frontend build
+      # is proven by the frontend job. No separate debug `cargo build`
+      # either: clippy --all-targets compiles every target in the
+      # debug profile, and the NSIS step links the release binary.
+      # Resources are staged above, so tauri-build's resource checks pass.
+      - name: Clippy Tauri desktop crate (warnings denied)
+        run: cargo clippy -p fan-interactify-desktop --locked --all-targets -- -D warnings
+
+      - name: Build Tauri NSIS installer (unsigned)
+        working-directory: desktop
+        run: npm run tauri build -- --bundles nsis
+        env:
+          # Code-signing is intentionally NOT configured yet (unsigned builds).
+          # Future Authenticode signing hooks in here via GitHub Secrets:
+          # WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD, AZURE_* (see docs/signing.md)
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      - name: Verify NSIS installer contains cloudflared
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          if (-not $installer) {
+            Write-Error "NSIS installer not found under target/release/bundle/nsis/"
+            exit 1
+          }
+          $sevenZip = @(
+            "$env:ProgramFiles\7-Zip\7z.exe",
+            "${env:ProgramFiles(x86)}\7-Zip\7z.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($sevenZip) {
+            $listing = & $sevenZip l $installer.FullName
+            Write-Output $listing
+            if (($listing -join "`n") -notmatch 'cloudflared\.exe') {
+              Write-Error "cloudflared.exe not found inside $($installer.Name)"
+              exit 1
+            }
+          } else {
+            $bytes = [IO.File]::ReadAllBytes($installer.FullName)
+            $text = [Text.Encoding]::Latin1.GetString($bytes)
+            if ($text -notmatch 'cloudflared\.exe') {
+              Write-Error "cloudflared.exe not found (byte scan) inside $($installer.Name)"
+              exit 1
+            }
+          }
+          Write-Output "cloudflared.exe confirmed inside installer"
+
+      - name: Upload installer artifact (unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-interactify-windows-unsigned
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-e2e-windows:
+    # Real Tauri desktop E2E on Windows: WebdriverIO remote() driving the
+    # official cargo tauri-driver + Edge WebDriver against the compiled
+    # release app (built via `tauri build --no-bundle` so frontend assets
+    # are embedded), with two local fi-relay processes on test ports and
+    # random per-run secrets. It never connects to the production relays
+    # and never creates a real Cloudflare Quick Tunnel (the journey
+    # selects vps-relay before starting the service). Harness lives in
+    # the standalone tests/desktop npm project (no root package.json,
+    # nothing shipped in the installer).
+    name: Tauri desktop E2E (Windows + dual local Rust relay)
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-e2e-windows
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Cache cloudflared (pinned version)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage Tauri resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      # --no-bundle release binary with embedded frontend assets; a plain
+      # cargo build would load the Vite dev URL instead and is useless here.
+      # --features desktop-e2e: E2E-ONLY build (msedgedriver WebView2 session
+      # handoff + startup diagnostics). The feature is not a default and
+      # release/NSIS builds (desktop-windows, release-rust) never enable it,
+      # so no remote-debugging entry point ships in the installer.
+      - name: Build Tauri app (release, no bundle, desktop-e2e feature)
+        working-directory: desktop
+        run: npm run tauri build -- --no-bundle --features desktop-e2e
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      # The e2e-only code must also be warning-clean (it is cfg'd out of the
+      # desktop-windows clippy run, which builds without the feature).
+      - name: Clippy Tauri desktop crate with desktop-e2e feature
+        run: cargo clippy -p fan-interactify-desktop --features desktop-e2e --locked --all-targets -- -D warnings
+
+      - name: Build release fi-relay (local test nodes)
+        run: cargo build --release -p fi-relay --locked
+
+      # WebDriver tooling, pinned + cached as executables.
+      # tauri-driver 2.2.0 = latest stable 2.x (crates.io, 2026-12-14;
+      # 3.0.0-alpha intentionally not used). msedgedriver-tool pinned
+      # to an exact git rev (no floating HEAD installs). Bump both
+      # together with the cache key.
+      - name: Cache tauri-driver + msedgedriver-tool + Edge WebDriver
+        id: driver-tools-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/tauri-driver.exe
+            ~/.cargo/bin/msedgedriver-tool.exe
+            ~/.cargo/bin/msedgedriver.exe
+          key: tauri-driver-tools-windows-2.2.0-8c4b34f51b45
+
+      - name: Install tauri-driver (pinned)
+        if: steps.driver-tools-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --version 2.2.0 --locked
+
+      - name: Install msedgedriver-tool (pinned rev)
+        if: steps.driver-tools-cache.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1
+
+      # Always (re)fetch the Edge WebDriver matching the runner's Edge
+      # and expose the cargo bin dir: cheap, and keeps a cached driver
+      # from going stale against a rotated runner image.
+      - name: Install matching Edge WebDriver
+        shell: pwsh
+        run: |
+          & "$env:USERPROFILE\.cargo\bin\msedgedriver-tool.exe"
+          "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+
+      - name: Install desktop E2E harness dependencies
+        working-directory: tests/desktop
+        run: npm ci
+
+      # Chromium for the real-browser P2P audience stage (touch context).
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: .pw-browsers
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('tests/desktop/package-lock.json') }}
+
+      - name: Install Playwright Chromium for P2P audience stage
+        working-directory: tests/desktop
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+        run: npx playwright install chromium
+
+      - name: Run Tauri desktop E2E
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+        run: npm run e2e --prefix tests/desktop
+
+      - name: Upload desktop E2E failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-failures
+          path: tests/desktop/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      # Fails on known vulnerabilities. Unmaintained-crate warnings
+      # (zbus_names/zvariant/zvariant_derive via Tauri's Linux deps, no fixed
+      # upgrade available) are reported but do not fail the job.
+      - name: Run cargo audit (advisory DB)
+        run: cargo audit

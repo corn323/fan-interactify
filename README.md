@@ -1,193 +1,258 @@
 # Fan-Interactify
 
-Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工具。觀眾掃描 QR Code 後，可以用手機方向感測器揮舞螢光棒，動作會即時同步到 OBS 直播畫面。
+Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工具。直播主在電腦上啟動本程式，觀眾掃描 QR Code 後用手機的陀螺儀方向感測器揮舞螢光棒，動作即時同步到 OBS 直播畫面。
 
-## 三個分頁
+目前的正式架構為 **Tauri 2（Rust）+ Svelte 5** 桌面程式、**Rust Relay** 與瀏覽器頁面（Audience / OBS）。專案結構：
 
-桌面介面固定只有三個分頁，位於上方標題列：
+| 範圍 | 位置 |
+|---|---|
+| 桌面程式（Tauri 2 + Svelte 5） | `desktop/` |
+| 核心邏輯（本機 3001/3002 服務、隧道、資料庫） | `crates/fi-core` |
+| VPS 中繼（雙節點故障轉移） | `crates/fi-relay` |
+| 主播端傳輸層 | `crates/fi-transport` |
+| 線上協定 | `crates/fi-protocol` |
+| 觀眾頁面 | `audience/` |
+| OBS 互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
 
-| 分頁 | 路由 | 內容 |
-|---|---|---|
-| 首頁 | `/` | 產品介紹、版本資訊、免費使用與作者（玉米／corn323）、個人網站與 GitHub 網址 |
-| 設定 | `/settings` | 直播服務啟動／停止、Cloudflare Quick Tunnel 或 VPS 中繼（P2P／Relay）、QR Code、原網址與短網址、觀眾人數、OBS 設定 |
-| 螢光棒自訂 | `/waving-items` | 經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽 |
+深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[未簽章說明](docs/signing.md)。
 
-**Electron 啟動後會先進入首頁 `/`**，不論是 `npm run dev` 或正式打包版本。需要啟動直播服務時，再從標題列切換到「設定」。
+## 主要功能
 
-桌面視窗預設大小為 1120 × 720，最小尺寸為 1120 × 650；視窗較小時頁面可以正常捲動。
-
-舊網址仍可使用：`/obs` 導向 `/settings#obs`、`/preferences` 導向 `/waving-items`、`/data` 導向 `/settings`、`/about` 導向 `/#developer`。
+- 三個分頁：首頁（版本與作者資訊）、設定（啟動服務、連線模式、QR Code 與網址、觀眾人數、OBS 說明）、螢光棒自訂（經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽）
+- 公開連線三種模式：Cloudflare Quick Tunnel（免設定、臨時網址）、VPS 中繼（雙節點故障轉移）、VPS P2P（WebRTC 直連，失敗自動改走 Relay）
+- QR Code（常駐設定頁與 OBS 內皆可掃）、原網址與短網址（建立失敗時仍可分享原網址）
+- 觀眾頁面支援方向感測器權限流程、斷線重連與跨節點故障轉移（含 Bootstrap 固定入口程式）
+- 自訂應援物圖片上傳（PNG / WebP，經大小與尺寸驗證），觀眾端即時同步
+- 系統匣常駐、單一實例、深淺色主題、1120×720 視窗（最小 1120×650）
 
 ## 系統需求
 
-- Windows 10 以上（主要支援平台）
-- macOS 可建立安裝檔，但尚未在實機完整測試
-- OBS Studio（使用瀏覽器來源）
-- 觀眾需使用支援方向感測器的行動裝置
+- Windows 10 以上（主要支援平台，NSIS 安裝包）
+- OBS Studio（瀏覽器來源）
+- 觀眾端：支援方向感測器的行動裝置與現代瀏覽器；iPhone 需在提示時允許動作與方向權限
+- 桌面程式執行期需要 WebView2（安裝包以 bootstrapper 下載安裝）
 
-## 使用流程
+## 使用方式
 
-1. 開啟 Fan-Interactify；程式會先顯示首頁，切換到「設定」開始。
-2. 服務預設為停止；按下「啟動服務」。
-3. 等待公開連線建立，取得 QR Code 與公開網址。預設使用 Cloudflare Quick Tunnel；觀眾人數較多時，可在設定切換為 VPS 中繼模式（`vps-p2p` 優先直接連線，`vps-relay` 全部經中繼）。公開的 VPS 服務不需要額外設定；只有私有／自架的 Relay 才需要 `FAN_INTERACTIFY_RELAY_HOST_KEY`。
-4. 需要短網址時，按下「產生短網址」；失敗時仍可分享原網址。
-5. 觀眾掃描 QR Code，並允許瀏覽器的動作與方向權限。
-6. 到「螢光棒自訂」選擇經典螢光棒或匯入自己的 PNG / WebP，調整顏色、大小與揮舞幅度。
-7. 在 OBS 加入瀏覽器來源，顯示透明的互動畫面。
-8. 結束互動後回到「設定」按下「停止服務」。
+1. 開啟 Fan-Interactify，程式先顯示首頁；切換到「設定」分頁。
+2. 按下「啟動服務」，等待公開連線建立，取得 QR Code 與公開網址（預設 Quick Tunnel；人數多時將連線模式切為 VPS）。
+3. 需要短網址時按下「產生短網址」；失敗時仍可分享原網址。
+4. 觀眾掃描 QR Code 加入，並允許瀏覽器的動作與方向權限。
+5. 在「螢光棒自訂」選擇經典螢光棒或匯入 PNG / WebP，調整顏色、大小與揮舞幅度（即時同步，不需重啟）。
+6. 在 OBS 加入瀏覽器來源顯示互動畫面（見下節）。
+7. 結束後回「設定」按下「停止服務」。
 
-公開網址是臨時的，重新建立連線後 QR Code 與短網址都會改變，需要重新分享。
+公開網址是臨時的：重新建立連線後 QR Code 與短網址都會改變，需要重新分享。
+
+## 架構概覽
+
+```text
+觀眾手機 ──掃 QR──▶ Audience 頁面 ──WS──▶ ┌ Quick Tunnel：本機 3001（經 cloudflared 對外）
+                                          └ VPS 模式：Rust Relay（雙節點，觀眾依分片落點，故障轉移）
+直播主桌面程式（Tauri + Rust fi-core）
+  ├─ 3001 本機公開服務：觀眾頁、WS、顯示設定、應援物資產
+  ├─ 3002 本機控制服務：OBS 資料（/live）、/qr.svg、開發模擬器（僅 loopback）
+  ├─ TunnelManager：管理 cloudflared 子程序（Quick Tunnel）
+  └─ fi-transport：VPS Session/WS/display/asset 同步、故障轉移
+OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=sticks（或 ?layer=qr）
+```
+
+連線模式說明：
+
+- **Quick Tunnel**：桌面程式附帶 SHA256 釘選的 `cloudflared`，把本機 3001 臨時公開；免設定的免費方案，網址每次重啟都改變。
+- **VPS Relay（`vps-relay`）**：經 Rust Relay 對外，雙節點分片與故障轉移，適合較多觀眾。
+- **VPS P2P（`vps-p2p`）**：主播端 WebRTC 應答器已實作（`fi-transport` 的 `p2p-webrtc` feature，桌面版預設啟用）：觀眾建立 DataChannel 直連主播電腦，協商／連線失敗的觀眾自動改走 Relay，畫面顯示的 `p2pCount` 為實際直連數。直連會增加主播電腦負擔並可能暴露網路位址，單場上限 500 人（設定上限，未做大規模實測承諾）。詳見 [`docs/p2p-plan.md`](docs/p2p-plan.md)。
 
 ## OBS 設定
 
-在 OBS 新增兩個「瀏覽器」來源，背景都保持透明：
+在 OBS 新增「瀏覽器」來源，背景保持透明：
 
 | 來源 | 網址 | 建議尺寸 |
 |---|---|---|
-| 螢光棒 | `http://localhost:3001/interactionPage/?layer=sticks` | 1920 × 1080 |
-| QR Code | `http://localhost:3001/interactionPage/?layer=qr` | 360 × 360 |
+| 螢光棒 | `http://localhost:3001/interactionPage/?layer=sticks` | 1920×1080 |
+| QR Code | `http://localhost:3001/interactionPage/?layer=qr` | 360×360 |
 
-兩個來源可以各自移動、縮放、顯示或隱藏。QR Code 請避免縮得太小，以維持可掃描性。
+兩者可分別移動與縮放；QR Code 勿縮太小以維持可掃描性。不帶參數的
+`http://localhost:3001/interactionPage/` 為合併圖層（QR 在左上角）。
 
-舊的合併網址 `http://localhost:3001/interactionPage` 仍可使用，會在同一個來源同時顯示 QR Code 與螢光棒（QR Code 位於左上角，不需要時可裁切）。
+## 開發環境安裝
 
-## 開發
+需求：Rust stable（rustup）、MSVC Build Tools（Windows 桌面建置需要 `link.exe`）、Node.js 24、WebView2。
 
-安裝依賴：
-
-```bash
-npm ci
+```powershell
+cd desktop
+npm ci                      # 桌面前端與 Tauri CLI 依賴（本機唯一的桌面 npm 專案）
+cd ..
+# 下載並驗證 cloudflared（釘選版本 2026.12.0，寫入 desktop/resources/bin/）
+node desktop/scripts/download-cloudflared.mjs
 ```
 
-啟動開發環境：
+根目錄是 Cargo Workspace（`Cargo.toml`）；不再有根目錄 npm 專案。
 
-```bash
-npm run dev
+## 開發啟動
+
+```powershell
+cd desktop
+npm run tauri dev           # Vite（127.0.0.1:1420）+ Tauri 桌面程式
 ```
 
-這個指令會依序建置 OBS 互動頁面、Electron 主程式與 preload，確認 cloudflared（缺少時只是無法建立公開連線），啟動 `127.0.0.1:3000` 的 Nuxt Renderer，等伺服器就緒後直接開啟 Electron，並載入首頁 `http://127.0.0.1:3000/`。若 3000 連接埠已被占用，指令會顯示錯誤並結束。
+VS 環境提示：每個新 PowerShell 若 `cargo` 不在 PATH，先把
+`%USERPROFILE%\.cargo\bin` 加入 PATH；若連結失敗，確認已用 vcvars64 步驟或
+安裝含 VC++ 工作負載的 VS 2022 Build Tools。
 
-若要使用 VPS 模式，開發時可設定 `FAN_INTERACTIFY_RELAY_URL`（單一節點覆寫）或 `FAN_INTERACTIFY_RELAY_URLS`（以逗號分隔的節點清單）；未設定時使用內建的雙節點清單。只有私有／自架的 Relay 才需要 `FAN_INTERACTIFY_RELAY_HOST_KEY`；公開發行的版本不包含任何共用 Host Key。
-
-開發時的三個網址用途不同，不能互相替代：
+開發時三個網址用途不同：
 
 | 網址 | 用途 |
 |---|---|
-| `http://127.0.0.1:3000` | Nuxt Renderer 開發伺服器，只負責桌面介面 |
-| `http://127.0.0.1:3001` | 觀眾服務（公開頁面與 WebSocket），需在應用程式中啟動服務 |
-| `http://127.0.0.1:3002` | 本機控制服務、模擬器與 OBS 資料來源 |
-| `http://localhost:3001/interactionPage` | OBS 透明互動畫面 |
+| `http://127.0.0.1:1420` | Vite 前端開發伺服器（僅桌面介面預覽，無桌面功能） |
+| `http://127.0.0.1:3001` | 觀眾公開服務（桌面程式內啟動服務後生效） |
+| `http://127.0.0.1:3002` | 本機控制服務（OBS 資料、QR、`tools/simulator` 方向感測器模擬器） |
 
-觀眾頁面放在專案根目錄的 `audience/`，由觀眾服務直接提供；它不在 Nuxt 的 `server/public` 裡，因此 `http://127.0.0.1:3000/` 永遠是桌面 App 的首頁，不會變成觀眾的螢光棒頁面。
-
-`npm run dev` 開啟的是 Electron；單獨用瀏覽器開啟 `localhost:3000` 只會看到沒有桌面功能的預覽。
-
-開發模式另有方向感測器模擬器：
-
-```text
-http://127.0.0.1:3002/simulator
-```
+正式打包前 `desktop/scripts/prepare-resources.mjs` 會從 `audience/` 與
+`interactionPage/` 產生並準備打包資源（`desktop/resources/`，不入庫），並嚴格驗證
+cloudflared 的 SHA256；缺少或不符即中止打包（Quick Tunnel 是核心模式，不允許
+缺檔出貨）。開發冒煙可加 `--allow-missing-cloudflared`。
 
 ## 品質檢查
 
-```bash
-npm run lint
-npm run typecheck
-npx tsc -p tsconfig.electron.json
-npm test
-npm run test:e2e
-```
-
-E2E 測試會啟動真正的 Electron，並使用模擬 Tunnel，不需要網路或真實的 Cloudflare 連線。執行前請先完成：
+在 repo 根目錄：
 
 ```bash
-npm run build:interaction
-npm run build:renderer
-npm run build:electron
+cargo fmt --all --check
+cargo clippy -p fi-protocol -p fi-core -p fi-relay -p fi-transport --locked --all-targets -- -D warnings
+cargo test -p fi-protocol -p fi-core -p fi-relay -p fi-transport --locked
 ```
 
-Packaged Electron smoke test 需先執行 `npm run pack`，並設定 `FAN_INTERACTIFY_PACKAGED_EXE` 指向 `release/<version>/win-unpacked/Fan-Interactify.exe`。
-
-驗證真實的 Cloudflare Quick Tunnel：
+桌面 crate（Windows）：
 
 ```bash
-npm run verify:tunnel
+cargo clippy -p fan-interactify-desktop --locked --all-targets -- -D warnings
 ```
 
-## 打包
+在 `desktop/`：
 
 ```bash
-npm run build
+npm ci
+npm run check               # svelte-check
+npm run build               # vite build
 ```
 
-流程為建置 OBS 頁面、Electron 主程式，再由 electron-builder 產生安裝檔。執行前請確認 `electron/bin` 已有 cloudflared。
+Audience 瀏覽器 E2E（需先建置 release Relay；它以兩個本機 Relay 行使故障轉移）：
 
-## CI 與發布
+```bash
+cargo build --release -p fi-relay --locked
+cd tests/browser
+npm ci
+npx playwright install chromium
+node audience-failover-e2e.mjs
+```
 
-GitHub Actions 會在 push 到 `main` 或建立 Pull Request 時執行 lint、型別檢查、單元測試、建置、Electron E2E 與 Windows 打包煙霧測試，並保留測試 artifact。CI 使用模擬 Tunnel，不會建立真實的 Cloudflare 連線。
+Relay 壓力冒煙（本機）：`cargo run --example bench -p fi-relay -- --url http://127.0.0.1:18787 --clients 200 --duration-secs 10`。
 
-不需要為每次 push 建立 Release。發布時請到 GitHub Actions 執行 `Release` workflow，輸入與 `package.json` 一致的版本（例如 `2.0.0`）。workflow 會驗證版本、執行測試、建置 Windows 與 macOS 安裝檔、建立 `v<version>` tag 與 GitHub Release，並附上 SHA256 校驗碼。
+## 正式打包
 
-macOS 安裝檔目前未簽章，首次開啟可能需要在系統設定中允許。
+```powershell
+cd desktop
+npm ci
+npm run tauri build -- --bundles nsis
+# 產物：target/release/bundle/nsis/Fan-Interactify_<version>_x64-setup.exe（repo 根 target/）
+# 未簽章：Windows SmartScreen 可能出現提示。簽章預留方式見 docs/signing.md。
+```
+
+打包前置（CI 已自動執行）：下載並驗證 cloudflared、由 `interactionPage/` 產生
+`liveStickInteractionPage/`、舞台化 audience/interaction 資源。附帶的
+`desktop/scripts/verify-tunnel.mjs` 可單獨驗證 cloudflared Quick Tunnel 是否可達公開網址：
+`node desktop/scripts/verify-tunnel.mjs`。
+
+## GitHub Actions / Release
+
+- **Rust CI**（`.github/workflows/rust-ci.yml`）：push 到 `main` 與 Pull Request 時執行
+  `cargo fmt`、核心 crate 的 Clippy 與單元/整合測試（Windows + Ubuntu）、Svelte
+  check/build、Tauri Windows 建置與 NSIS（含 cloudflared 驗證）、Relay ARM64
+  交叉編譯、Audience 瀏覽器 E2E、Tauri Desktop E2E（Windows，官方 tauri-driver +
+  本機雙 Relay，見 `tests/desktop/`）、`cargo audit`。只驗證目前正式架構。
+- **Release**（`.github/workflows/release-rust.yml`）：僅手動觸發。輸入版本必須同時等於
+  Cargo workspace 版本與 `desktop/package.json` 版本；預設只產出未簽章產物
+  （Windows NSIS、Linux ARM64 Relay binary）與 SHA256SUMS，`publish=true` 才建立
+  GitHub Release（不自動建立版本標籤）。未核准前不要執行 publish。
+
+## 資料儲存位置
+
+- 設定與裝置資料：SQLite 檔案 `fan-interactify.db`，Windows 預設在
+  `%APPDATA%\fan-interactify\`（可用環境變數 `FI_USER_DATA_DIR` 覆寫）。既有
+  `userData.db` 的觀眾裝置紀錄會在啟動時匯入並備份（`legacy_*` 表），可在設定頁清除。
+- 自訂應援物圖片：資料目錄內的 `waving-items/`（隨機檔名，PNG/WebP）。
+- 主題偏好儲存在 WebView 的 `localStorage`（`fan-interactify-theme`）。
+- Session、Token 與觀眾裝置狀態只存在記憶體：程式或 Relay 重啟後全部失效，需重新建立並換發 QR Code。
+
+## 環境變數
+
+桌面程式（開發機/本機覆寫）：
+
+| 變數 | 用途 |
+|---|---|
+| `FI_USER_DATA_DIR` | 覆寫使用者資料目錄 |
+| `FAN_INTERACTIFY_RELAY_URL` | 單一 Relay 節點覆寫（公開預設清單之外） |
+| `FAN_INTERACTIFY_RELAY_URLS` | Relay 節點清單覆寫（逗號分隔） |
+| `FAN_INTERACTIFY_RELAY_HOST_KEY` | 存取私有 Relay 時的身分密鑰（公開發行版不含共用密鑰） |
+| `FAN_INTERACTIFY_BOOTSTRAP_URL` | Bootstrap 固定入口網址（見限制；未設定時 QR 直指 Primary） |
+
+Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
+[`docs/relay-deployment.md`](docs/relay-deployment.md)。本機雙節點範例：先設
+`RELAY_NODE_ID`、`RELAY_PEERS`、`RELAY_INTERNAL_SECRET`、`RELAY_CREDENTIAL_SECRET`
+（兩節點一致）再啟動 `cargo run -p fi-relay`。
+
+## Relay 部署與維護入口
+
+正式部署手冊：[`docs/relay-deployment.md`](docs/relay-deployment.md)（建置 ARM64
+產物、環境變數、systemd、Caddy、雙節點同步、健康檢查、部署與回復步驟、安全清單）。
+每個節點部署後以 `curl https://<node>/health` 確認 `ok`、`nodeId` 與
+`build.commit`（部署時由 `RELAY_BUILD_COMMIT` 注入 Git SHA）。
+
+## 已知限制
+
+- **P2P 為機會型最佳化**：WebRTC 直連需穿透雙方 NAT（目前只有免費 STUN、無 TURN），部分觀眾會協商失敗並自動改走 Relay；直連成功時觀眾可能得知主播網路位址。跨網路成功率與大規模資源量測尚待實機驗證（見 [`docs/p2p-plan.md`](docs/p2p-plan.md)）。
+- **Bootstrap 固定入口未部署**：`audience/bootstrap.html` 程式已備妥，但尚未部署到固定網域；未設定 `FAN_INTERACTIFY_BOOTSTRAP_URL` 前，QR 直指 Primary，Primary 在被掃描前故障時觀眾頁面無法載入。
+- **未簽章**：安裝包未經 Authenticode 簽章，SmartScreen 可能提示，見 [`docs/signing.md`](docs/signing.md)。
+- **Quick Tunnel 為臨時連線**：免費且網址易變，不保證穩定度；觀眾人數多時建議使用 VPS 模式。
+- **容量上限**：本機 LiveState 最多 1000 位裝置、Relay 每 Session 中繼 1000 位、P2P 直連上限 500 人（設定上限）；實際上限受直播主機器與上行頻寬限制。
+- **平台**：Windows 為主要支援；macOS 目前未完整實機測試。
+- **兩節點非多數決共識**：靠 epoch fencing 與 primary-only 寫入安全降級，不宣稱 quorum HA，細節見 [`docs/architecture.md`](docs/architecture.md)。
+
+## 疑難排解
+
+- 桌面程式白屏/無反應：安裝腳本與 WebView2 是否完整；查看終端機輸出。
+- 3001/3002 連接埠占用：以 `netstat -ano | findstr :3001` 找出占用程式後關閉再重試。
+- Quick Tunnel 沒有公開網址：打包版須確認資源 `bin/cloudflared.exe` 存在（重新執行下載腳本後重打包）；開發版執行 `node desktop/scripts/download-cloudflared.mjs`，也可改用 VPS 模式。
+- OBS 沒有畫面：確認服務正在運行、來源網址為 `http://localhost:3001/interactionPage/?layer=sticks|qr`，並在瀏覽器來源按重新整理。
+- 手機沒有反應：允許瀏覽器動作與方向權限（iPhone 需點允許）；確認手機與電腦皆有網路。
+- VPS 模式失敗：先以 `/health` 確認每個節點可達與版本一致；私有 Relay 需設 `FAN_INTERACTIFY_RELAY_HOST_KEY`。
+- 關閉視窗後程式還在：程式會留在系統匣，點圖示即可重新開啟；右鍵可結束程式。
 
 ## 專案結構
 
 ```text
-app.vue                    桌面應用程式外殼
-pages/                     首頁、設定、螢光棒自訂與舊路徑轉址頁
-middleware/                舊路由導向
-components/                共用介面元件（標題列、QR Code、OBS 說明、螢光棒設定）
-plugins/appBridge.ts       Renderer 與 Electron 的橋接狀態
-electron/                  Electron 主程式、preload、系統匣、本機／公開服務
-electron/services/         觀眾與 OBS 伺服器、螢光棒資產、設定、資料庫
-audience/                  觀眾手機端頁面與內建螢光棒圖片（Quick Tunnel 由 3001 提供，VPS 模式由中繼伺服器提供）
-server/relay/              VPS 中繼伺服器（Session、WebSocket 信號、顯示設定與自訂圖片）
-server/dev/simulator/      開發用方向感測器模擬器（不打包）
-interactionPage/           OBS 頁面來源
-scripts/                   建置、開發啟動、下載與驗證腳本
-tests/                     單元測試與 Electron E2E 測試
-types/                     共用型別
+Cargo.toml                 Rust workspace（crates/* + desktop/src-tauri）
+crates/fi-protocol         線上協定（權威形狀）
+crates/fi-core             核心：3001/3002 服務、LiveState、SQLite、Tunnel、QR、短網址
+crates/fi-relay            Rust Relay（雙節點分片/故障轉移，ARM64 目標）
+crates/fi-transport        主播端 VPS 傳輸與故障轉移策略
+desktop/                   Tauri 2 + Svelte 5 桌面程式
+  src/                     前端頁面與元件
+  src-tauri/               Tauri 殼（window/tray/IPC），commands 轉呼叫 fi-core/fi-transport
+  scripts/                 資源舞台化、cloudflared 下載與 Tunnel 驗證
+audience/                  觀眾頁（audience.*、bootstrap.*、lightStick.png、favicon.ico）
+interactionPage/           OBS 頁唯一來源（建置產生 liveStickInteractionPage/）
+tools/simulator/           開發用方向感測器模擬器（由 3002 供應，非打包資源）
+tests/browser/             Audience 瀏覽器 E2E（獨立 npm 專案）
+tests/desktop/             Tauri 桌面 E2E（WebdriverIO + tauri-driver，本機雙 Relay；獨立 npm 專案）
+docs/                      架構、協定、安全、Relay 部署、P2P 評估、簽章文件
 ```
 
-自訂應援物圖片會複製到 `%APPDATA%\fan-interactify\waving-items`，設定則保存在本機 SQLite 資料庫。兩者都只留在自己的電腦上。
+## 作者
 
-## 資料與隱私
+**玉米（corn323）** — contact@corn323.com · [個人網站](https://web.corn323.com) · [GitHub](https://github.com/corn323/)
 
-- 觀眾服務只綁定 `127.0.0.1:3001`；Quick Tunnel 經 Cloudflare 對外，VPS 模式經中繼伺服器對外。
-- VPS 模式的自訂應援物圖片會上傳到中繼伺服器，僅在 Session 期間提供給加入的觀眾。
-- 本機控制服務與 OBS 資料來源只綁定 `127.0.0.1:3002`，不對外開放。
-- 觀眾透過帶一次性驗證碼的 QR Code 或短網址加入；驗證碼只在服務期間有效，停止後失效。
-- 觀眾只送出方向角度，不會跳過驗證、也不收集個人資料。
-- 裝置資料只保存在記憶體中，關閉後不會留存。
-- 應用程式設定只儲存主題與應援物設定，不保存任何第三方服務 Token 或公開網址。
-- 自訂應援物只接受 PNG / WebP，經過大小與尺寸驗證後以隨機檔名存放；不接受外部網址或任意本機路徑。
-- 產生短網址時，含本次加入權限的網址會上傳到 `shorten.corn323.com`；不想使用時，直接分享原網址即可。
-
-Cloudflare Quick Tunnel 是免費且臨時的連線，不保證穩定或固定網址。VPS 中繼同為臨時 Session，直播結束或程式關閉後會刪除 Session；`vps-p2p` 會嘗試以 WebRTC 直接傳輸動作，失敗時自動退回中繼。
-
-VPS 中繼伺服器位於 `server/relay/`，使用 `npm run build:relay` 建置，輸出在 `dist-relay/`。一般使用 Quick Tunnel 時不需要 VPS，也不會呼叫中繼伺服器。部署方式（systemd、Caddy、環境變數、更新與回復）請見 [`docs/relay-deployment.md`](docs/relay-deployment.md)。部署後可用 `curl https://relay.corn323.com/health` 確認 `build.commit` 與 `dirty` 是否符合預期。
-
-## 疑難排解
-
-- 觀眾無法加入：確認手機與電腦都有網路，並重新產生 QR Code。
-- 手機沒有反應：確認瀏覽器已允許動作與方向權限；iPhone 需要在提示時按下允許。
-- OBS 沒有畫面：確認瀏覽器來源網址是 `http://localhost:3001/interactionPage/?layer=sticks` 或 `?layer=qr`，且應用程式的服務正在運行。
-- 連接埠被占用：關閉使用 3000、3001 或 3002 的程式後再重新啟動。
-- Electron 沒有開啟：查看終端機的 `[dev]` 訊息；`npm run dev` 會在建置失敗或連接埠衝突時顯示原因。
-- cloudflared 遺失：檢查防火牆或防毒軟體是否阻擋，或重新執行 `npm run fetch:cloudflared`。
-- 短網址建立失敗：原網址仍可正常使用，稍後再試或直接分享原網址。
-- VPS 模式無法啟動：確認中繼伺服器可連線；若是私有 Relay，確認已設定 `FAN_INTERACTIFY_RELAY_HOST_KEY`。
-- 關閉視窗後找不到程式：程式會留在系統匣，按一下圖示即可重新開啟。
-
-## 協助者(2.0.0版本後為獨立開發)
-
-- [R靈](https://github.com/necro-wbj)：打包等技術支援(初版)
-- [嗡嗡](http://github.com/tony2265)：fanInteraction 頁面設計與製作支援(初版)
-- 夜緋羽：螢光棒美術與測試支援(初版)
-- CClemon：測試支援(初版)
-- [夜花櫻](https://github.com/tinyYana)：測試支援(初版)
+早期開發協助者：[R靈](https://github.com/necro-wbj)（打包技術支援）、[嗡嗡](https://github.com/tony2265)（fanInteraction 頁面設計）、夜緋羽（螢光棒美術與測試）、CClemon（測試支援）、[夜花櫻](https://github.com/tinyYana)（測試支援）（初版）。
 
 ### 感謝您使用 Fan-Interactify，讓我們一起為直播帶來更多互動與樂趣！
-
-聯絡方式：contact@corn323.com  
-[玉米（corn323）](https://github.com/corn323/)・[個人網站](https://web.corn323.com) ・[本專案原始碼](https://github.com/corn323/fan-interactify)

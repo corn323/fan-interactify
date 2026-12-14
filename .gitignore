@@ -1,18 +1,25 @@
 node_modules
 *.log
-.nuxt
-.nitro
 .cache
-.output
 .env
 .env.local
-dist
-dist-electron
-dist-relay
-release
 **/*.db
-electron/bin/cloudflared*
-electron/bin/cloudflared-*.tgz
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
 test-results
 playwright-report
+liveStickInteractionPage/
 ssh about
+# Rust workspace
+target/
+desktop/node_modules/
+desktop/dist/
+desktop/resources/
+desktop/src-tauri/gen/
+desktop/src-tauri/target/
+tests/browser/node_modules/
+tests/desktop/node_modules/
+tests/desktop/artifacts/

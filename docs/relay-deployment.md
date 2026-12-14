@@ -1,54 +1,104 @@
-# Relay 部署指南（Oracle A1 VPS）
+# Relay 部署指南（Rust `fi-relay`，Oracle A1 ARM64）
 
-本文件說明 `server/relay/` 在正式 VPS 上的實際部署方式，並以 Caddy 提供 HTTPS/WSS。
-文件中不包含任何實際 IP、SSH 金鑰、密碼、Host Key 或 Token；這些只放在部署環境本身。
+本文件是 Rust Relay（`crates/fi-relay`）在 VPS 上的正式部署手冊。伺服器只執行單一
+ARM64 binary，不需要 Node.js 或 npm。
+
+> 範圍聲明：本文件描述部署程序。把新版 Relay 套用到正式 VPS、切換正式流量屬
+> 每次執行的獨立決策，須另行核准；程式碼整理本身不會更動任何正式環境。
+>
+> **目前狀態（2026-12-14）**：正式流量仍為 Node Relay（兩台 VPS 的
+> `fan-relay.service`，commit `2534457…`，未更動、未重啟）。
+> GitHub `main` 為 `7c03cf5…`（Actions Run #13 9/9 success），但
+> `7c03cf5` 尚未證明已部署到任何 VPS：VPS1 **隔離** Rust 測試服務
+> `fan-relay-rust-test.service`（127.0.0.1:18787、獨立使用者/目錄/env）
+> 目前運行 CI Run #12 artifact（commit `7accab2…`，SHA256 `b5aa54e5…`；
+> 更早的 `b6f182e`/`064bb6e` binary 備份於同目錄），已完成 ARM64 實機
+> 37 項檢查與 200 人 5 分鐘 smoke（證據見
+> `docs/reports/rc-hardening-followup.md`）。該隔離服務不接公網流量、
+> 不得視為正式服務。無論隔離或正式環境，換 binary 時必須同步更新
+> env 的 `RELAY_BUILD_COMMIT`，否則 `/health` 會回報舊標記（binary
+> 本身不內嵌 commit 字串）。
+>
+> Cloudflare 橘雲：Stage A（Caddy @cf 真實 IP + ranges + 防火牆規則檔）
+> 已於 2026-12-14 套用兩台，橘雲本身尚未啟用、Stage B 未執行；
+> 完整程序見 [`cloudflare-proxy-deployment.md`](cloudflare-proxy-deployment.md)。
+>
+> 本輪更新（2026-12-15）：CI Run #14 的 ARM64 job 因缺少
+> `libc6-dev-arm64-cross` 而在連結時找不到 `Scrt1.o/crti.o`；
+> `rust-ci.yml` 與 `release-rust.yml` 已同步修正（見第 3 節），
+> 待使用者 push 後由新的 GitHub Actions Run 驗證——在那之前
+> 不宣稱 ARM64 CI PASS（交叉編譯證據不等於 VPS 部署證據）。
+> Caddy 已補 @cfValid 標頭驗證並套用兩台（見第 6 節），
+> Stage B 仍未執行、正式 Node Relay 未受影響。
 
 ---
 
 ## 1. 架構
 
 ```text
-觀眾手機 ──HTTPS/WSS──▶ Caddy (443, 公開) ──HTTP/WS──▶ Relay (127.0.0.1:8787)
-直播主 Electron ──HTTPS/WSS──┘
+觀眾手機 / 直播主桌面程式 ──HTTPS/WSS──▶ Caddy (443, 公開) ──HTTP/WS──▶ fi-relay (127.0.0.1:8787)
+節點 1 / 節點 2 之間：HMAC 簽章的 internal 同步（session/display/epoch/asset-health）
 ```
 
 - Relay 只綁定 `127.0.0.1`，不對外直接暴露 8787。
-- Caddy 負責 TLS 憑證自動申請與續期、HTTP → HTTPS 轉址。
-- 不需要付費 Load Balancer、Cloudflare Worker、Named Tunnel 或 Turnstile。
-- P2P 模式下 Relay 仍負責 Signaling、Session、Heartbeat 與 fallback 流量；它不是「完全沒有負載」。
+- Caddy 負責 TLS 憑證自動申請與續期、HTTP → HTTPS 轉址與 WebSocket Upgrade。
+- 雙節點時，同一場 Session 的觀眾依分片分散到兩節點，motion 在所屬節點本機
+  處理（不跨節點轉送）；控制面（session 記錄、display、epoch）以 HMAC 同步。
+  架構細節見 [`architecture.md`](architecture.md)，協定形狀見 [`protocol.md`](protocol.md)。
 
-## 2. 正式 VPS 環境
+## 2. 目標環境
 
-| 項目 | 實際值 |
+| 項目 | 值 |
 |---|---|
-| 機器 | Oracle Cloud A1（a1-osaka） |
-| OS | Ubuntu 26.04.1 LTS |
-| 架構 | ARM64 / aarch64 |
-| CPU / RAM | 2 核 Neoverse-N1 / 11 GiB |
-| Node.js | v22.22.1（`/usr/bin/node`） |
-| Relay 網域 | `relay.corn323.com` |
+| 機器 | Oracle Cloud A1（ARM64 / aarch64） |
+| OS | Ubuntu（ARM64） |
+| Relay 網域 | `relay.corn323.com`（第二節點 `relay2.corn323.com`） |
 | Relay 監聽 | `127.0.0.1:8787` |
-| Reverse Proxy | Caddy 2.6.2 |
+| Reverse Proxy | Caddy |
 
-Relay 以 Node.js 22 執行；`npm run build:relay` 的 esbuild 目標也是 `node22`，
-因此不需要在 VPS 上升級 Node.js。VPS 上不需要安裝 npm 或專案依賴。
+VPS 上不需要安裝 Node.js、npm 或 Rust 工具鏈（除非選擇在機上建置）。
 
-## 3. VPS 目錄與 Service
+## 3. 建置產物
+
+在開發機（或 CI）交叉編譯：
+
+```bash
+cargo build --release -p fi-relay --target aarch64-unknown-linux-gnu --locked
+file target/aarch64-unknown-linux-gnu/release/fi-relay   # 應顯示 ARM aarch64
+sha256sum target/aarch64-unknown-linux-gnu/release/fi-relay
+```
+
+CI（`.github/workflows/rust-ci.yml` 的 `relay-arm64` job、`.github/workflows/release-rust.yml`）
+以 `gcc-aarch64-linux-gnu` **加上 `libc6-dev-arm64-cross`** 交叉編譯並以 `file` 驗證架構。
+`libc6-dev-arm64-cross` 提供 ARM64 sysroot 的 `Scrt1.o`／`crti.o` 與
+libc 開發檔；它在 apt 上只是 `gcc-aarch64-linux-gnu` 的 Recommends，
+加了 `--no-install-recommends` 後會被略過，正是 Run #14
+「cannot find Scrt1.o / crti.o」的根因（host 的 x86_64 libc 不能替代）。
+兩個 workflow 現在都顯式安裝該套件，且在建置前以
+`aarch64-linux-gnu-gcc -print-file-name=Scrt1.o/crti.o` 驗證檔案存在，
+建置時設定 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` 與
+`CC_/CXX_aarch64_unknown_linux_gnu` 為 cross gcc/g++。注意：交叉編譯與 ELF
+檢查只證明 binary 架構正確，不等於已在 Oracle A1 實機驗證；首次部署到某台主機
+前應先做隔離冒煙（啟動 + `/health` + 一場測試 Session）。
+
+在 ARM64 主機上也可原生建置：`cargo build --release -p fi-relay --locked`，
+產物為 `target/release/fi-relay`。
+
+## 4. VPS 目錄與 systemd
 
 ```text
 /opt/fan-interactify/
-  server.cjs        # Relay 執行檔（包含 Build ID）
-  audience/         # 目前觀眾頁面（index.html、audience.js、audience.css、lightStick.png …）
-  audience.prev/    # 上一次部署的觀眾頁面（rollback 用，版本需自行確認）
+  fi-relay            # Relay 執行檔
+  audience/           # 觀眾頁面（index.html、audience.js、audience.css、lightStick.png、bootstrap.*、favicon.ico）
 /etc/fan-interactify/relay.env
 /etc/systemd/system/fan-relay.service
 ```
 
-`fan-relay.service`：
+`fan-relay.service` 範例：
 
 ```ini
 [Unit]
-Description=Fan-Interactify Relay Server
+Description=Fan-Interactify Relay (Rust)
 After=network-online.target
 Wants=network-online.target
 
@@ -58,9 +108,9 @@ User=fanrelay
 Group=fanrelay
 WorkingDirectory=/opt/fan-interactify
 EnvironmentFile=/etc/fan-interactify/relay.env
-ExecStart=/usr/bin/node /opt/fan-interactify/server.cjs
+ExecStart=/opt/fan-interactify/fi-relay
 Restart=on-failure
-RestartSec=2
+RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -80,28 +130,8 @@ UMask=0077
 WantedBy=multi-user.target
 ```
 
-`server.cjs` 與 `audience/` 由 `fanrelay:fanrelay` 執行；`relay.env` 由 root 管理。
-
-## 4. 建置
-
-在開發機的專案目錄：
-
-```bash
-npm ci
-npm run build:relay
-```
-
-輸出在 `dist-relay/`：
-
-```text
-dist-relay/server.cjs     # 打包後的 Relay 伺服器（含 Build ID）
-dist-relay/build.json     # 本次建置的版本、Commit、建置時間、dirty 狀態
-dist-relay/audience/      # 觀眾頁面
-```
-
-Build ID 取自建置當下的 Git 狀態：`commit` 是 `git rev-parse HEAD`，
-工作目錄有未提交變更時 `dirty` 為 `true`，不可把 dirty 的建置當成正式版本。
-正式部署前請先完成 Commit，再重新建置，確認 `build.json` 的 `commit` 與 `dirty: false`。
+`fi-relay` 與 `audience/` 由 `fanrelay:fanrelay` 持有；`relay.env` 由 root 管理
+（`chmod 600`）。Relay 為記憶體內 Session 儲存，程序本身不寫入檔案。
 
 ## 5. 環境變數
 
@@ -110,40 +140,75 @@ Build ID 取自建置當下的 Git 狀態：`commit` 是 `git rev-parse HEAD`，
 ```bash
 RELAY_HOST=127.0.0.1
 RELAY_PORT=8787
-RELAY_AUDIENCE_DIR=/opt/fan-interactify/audience
+RELAY_NODE_ID=node-1                 # 第二節點改 node-2
 RELAY_PUBLIC_URL=https://relay.corn323.com
+# 第二節點：RELAY_PUBLIC_URL=https://relay2.corn323.com
+RELAY_PEERS=https://relay2.corn323.com
+RELAY_AUDIENCE_DIR=/opt/fan-interactify/audience
 RELAY_TRUST_PROXY=true
-RELAY_ASSET_VERSION=2
-
-# 選用：只有在私有／自架 Relay 需要限制主持人才能建立 Session 時才設定。
-# 公開服務請保持未設定；絕不可把此值打包進公開發行的 App。
+RELAY_BUILD_COMMIT=<部署的 Git commit SHA>
+# 雙節點必填以下兩項，兩節點必須完全一致（高熵隨機字串，只存於此檔）：
+RELAY_INTERNAL_SECRET=
+RELAY_CREDENTIAL_SECRET=
+# 選用：私有/自架 Relay 限制主持人建立 Session 時才設定，
+# 公開服務保持未設定；絕不可把此值打包進公開發行的 App。
 # RELAY_HOST_KEY=
 ```
 
-說明：
+| 變數 | 預設 | 用途 |
+|---|---|---|
+| `RELAY_HOST` | `127.0.0.1` | 監聽位址（正式環境經 Caddy，僅綁 loopback） |
+| `RELAY_PORT` | `8787` | 監聽埠 |
+| `RELAY_NODE_ID` | `node-1` | 節點識別（雙節點須互不相同） |
+| `RELAY_PUBLIC_URL` | （未設定） | 產生分享網址的公開來源，必須是對外 HTTPS 網址 |
+| `RELAY_PEERS` | （空） | 對端節點 URL（逗號分隔）。其來源會自動加入 WebSocket Origin 允許清單，使觀眾頁面跨節點故障轉移能連回本節點 |
+| `RELAY_AUDIENCE_DIR` | `audience` | 觀眾頁面靜態目錄 |
+| `RELAY_TRUST_PROXY` | `false` | 經 Caddy 反向代理時必須為 `true`（只信任 loopback 代理附加的 `X-Forwarded-For` 最右側位址；最右側不合法時退回 peer 本身，不向左找可解析值）；直接連線時不可開啟 |
+| `RELAY_ALLOWED_ORIGINS` | （空） | 額外允許之 Origin（逗號分隔），追加於公開 URL 與 peer 來源之外 |
+| `RELAY_HOST_KEY` | （空） | 選用。設定後建立 Session 必須帶 `x-relay-host-key`；公開服務勿設定 |
+| `RELAY_INTERNAL_SECRET` | （空） | 節點間 internal 同步的 HMAC 密鑰；未設定時 internal 路由一律拒絕、健康標記單節點降級 |
+| `RELAY_CREDENTIAL_SECRET` | （空） | 觀眾 connect credential 的 HMAC 密鑰；雙節點必須一致，否則跨節點憑證無法驗證、故障轉移失效 |
+| `RELAY_BUILD_COMMIT` | `dev` | 部署版本標記，回報於 `/health` 的 `build.commit` |
 
-| 變數 | 用途 |
+容量與生命週期（皆有預設值，依 `crates/fi-relay/src/config.rs`）：
+
+| 變數 | 預設 |
 |---|---|
-| `RELAY_PUBLIC_URL` | 產生分享網址的公開來源，必須是對外 HTTPS 網址 |
-| `RELAY_TRUST_PROXY` | 正式環境經 Caddy 反向代理，必須為 `true`；直接連線時不可開啟 |
-| `RELAY_HOST_KEY` | 選用。設定後，建立 Session 必須帶 `x-relay-host-key`；公開服務請勿設定 |
-| `RELAY_ASSET_VERSION` | 選用。會與 Build Commit 組合成 `?v=`，確保換版後瀏覽器取得新的 JS/CSS |
-| `RELAY_MAX_CONNECTIONS_PER_IP` | 單一來源 IP 的 WebSocket 上限（預設 1500）；同一個 NAT 可能有上千位觀眾 |
-| `RELAY_MAX_CONNECTIONS` | 整個 Relay 程序的 WebSocket 總數上限（預設 5000），與單 IP 公平性分開管理 |
-| `RELAY_MAX_CLIENTS_PER_SESSION` | 中繼模式單場 Session 觀眾上限（預設 1000） |
-| `RELAY_MAX_P2P_CLIENTS_PER_SESSION` | P2P 模式單場 Session 觀眾上限（預設 500）；P2P 的 fallback 觀眾也佔用此名額 |
-| `RELAY_MAX_ACTIVE_SESSIONS_PER_IP` | 同一 IP 同時存在的 Session 上限，避免單一來源占滿容量 |
-| `RELAY_CONNECT_LIMIT` | 每個來源 IP 在窗口內可申請的觀眾 Credential 上限（預設每分鐘 1500 次，足以讓同一 NAT 的 1000 位觀眾加入；窗口可用 `RELAY_CONNECT_WINDOW_MS` 調整） |
-| `RELAY_MAX_BUFFERED_BYTES` | 單一連線送不出去的資料上限，超過即終止慢速客戶端 |
+| `RELAY_MAX_SESSIONS` | 30 |
+| `RELAY_MAX_CLIENTS_PER_SESSION` | 1000 |
+| `RELAY_MAX_P2P_CLIENTS_PER_SESSION` | 500 |
+| `RELAY_MAX_CONNECTIONS` | 5000 |
+| `RELAY_MAX_CONNECTIONS_PER_IP` | 1500 |
+| `RELAY_MAX_HOST_CONNECTIONS_PER_IP` | 40 |
+| `RELAY_MAX_BUFFERED_BYTES` | 524288（512 KiB） |
+| `RELAY_MAX_ASSET_BYTES` | 3145728（3 MiB） |
+| `RELAY_MAX_ACTIVE_SESSIONS_PER_IP` | 3 |
+| `RELAY_SESSION_TTL_MS` | 43200000（12 小時） |
+| `RELAY_SESSION_IDLE_MS` | 7200000（2 小時） |
+| `RELAY_UNCLAIMED_SESSION_MS` | 300000（5 分鐘） |
+| `RELAY_CREATE_WINDOW_MS` / `RELAY_CREATE_LIMIT` | 3600000 / 120 |
+| `RELAY_CONNECT_WINDOW_MS` / `RELAY_CONNECT_LIMIT` | 60000 / 1500 |
+| `RELAY_HANDSHAKE_WINDOW_MS` / `RELAY_HANDSHAKE_LIMIT` | 60000 / 3000（`/signal` 握手 per-IP；須容納單一 NAT 後約 200 人加入風暴含重試，多 IP 部署可調低） |
+| `RELAY_SIGNAL_PING_MS` / `RELAY_SIGNAL_PONG_TIMEOUT_MS` | 30000 / 90000（WS ping 週期 / 無 inbound 逾時關閉） |
 
-Proxy IP 判定：`RELAY_TRUST_PROXY=true` 時，只信任來自 loopback 反向代理的
-`X-Forwarded-For`，並取最右側（由代理附加）的位址；左側可由客戶端偽造的值一律忽略。
-Caddy 直接連到 `127.0.0.1:8787`，因此這個前提成立。若未開啟，所有觀眾會被視為同一個
-`127.0.0.1`，IP 限流與 Session 上限會變成全站共用。
+跨節點同步的網路前置：兩節點以彼此的公開 HTTPS URL（經 Caddy）互連時，HMAC
+保護內容且傳輸經 TLS；若改走內網直連，須以防火牆限制來源只接受對端。internal
+路由不應對任意來源開放。兩台主機的雲端安全清單（Security Group / Security List）
+若需放行測試埠，屬正式網路設定變更，須另行核准。
 
-## 6. Caddy 反向代理與 TLS
+## 6. Caddy
 
-`/etc/caddy/Caddyfile`：
+兩台 VPS 已套用 Cloudflare-aware 形狀（Stage A，2026-12-14；
+2026-12-15 補 @cfValid 驗證）：以 `remote_ip` matcher 區分是否經
+Cloudflare——peer 在 CF 範圍且 `CF-Connecting-IP` 為單一合法 IP
+（`vars_regexp` 錨定 RE2）才以該值填 `X-Forwarded-For`；CF 範圍內
+標頭缺失/不合法直接回 400；其餘來源以 TCP peer 本身
+（`{remote_host}`）填入並刪除訪客自帶的 IP 標頭。CIDR 清單每次由
+官方即時來源刷新（腳本見 `tools/cloudflare/`，VPS 安裝於
+`/opt/fan-interactify/cloudflare/`）。注意：VPS 的 Caddy 2.6.2
+不支援新版文件的 `trusted_proxies` Caddyfile 寫法（實測
+`unrecognized option`），故採此等價寫法；理由、矩陣驗證與套用/
+回復程序見 [`cloudflare-proxy-deployment.md`](cloudflare-proxy-deployment.md)。
 
 ```caddyfile
 {
@@ -152,218 +217,108 @@ Caddy 直接連到 `127.0.0.1:8787`，因此這個前提成立。若未開啟，
 
 relay.corn323.com {
 	encode gzip
-	reverse_proxy 127.0.0.1:8787
+
+	@cf remote_ip <Cloudflare 官方 IPv4+IPv6 CIDR>
+
+	@cfValid {
+		remote_ip <Cloudflare 官方 IPv4+IPv6 CIDR>
+		vars_regexp {http.request.header.CF-Connecting-IP} "<錨定單一IP的RE2，完整pattern見apply腳本CF_IP_RE>"
+	}
+
+	handle @cfValid {
+		reverse_proxy 127.0.0.1:8787 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up CF-Connecting-IP ""
+			header_up X-Real-IP ""
+		}
+	}
+
+	handle @cf {
+		respond "Bad Request" 400
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8787 {
+			header_up X-Forwarded-For {remote_host}
+			header_up CF-Connecting-IP ""
+			header_up X-Real-IP ""
+		}
+	}
 }
 ```
 
-第二台使用自己的網域（例如 `relay2.corn323.com`）與 A Record，但 Caddyfile 內容相同，`RELAY_PUBLIC_URL` 必須各自設定為自己的 HTTPS 網址。
+第二節點使用自己的網域與 A Record，Caddyfile 相同（`relay2.corn323.com`），
+`RELAY_PUBLIC_URL` 各自設定。`sudo systemctl reload caddy` 生效；
+WebSocket Upgrade 由 Caddy 自動代理。重新套用一律走
+`apply-caddy-cloudflare.sh`（備份 + validate + reload + health 驗證，
+失敗自動 rollback），不要手改 CIDR。
+
+## 7. Health Check
 
 ```bash
-sudo systemctl reload caddy
+curl -fsS http://127.0.0.1:8787/health          # VPS 本機
+curl -fsS https://relay.corn323.com/health     # 經 Caddy/TLS
 ```
 
-WebSocket Upgrade 由 Caddy 自動代理，不需額外設定。
-
-## 7. Health Check 與 Build ID
-
-```bash
-# VPS 本機
-curl -s http://127.0.0.1:8787/health
-
-# 對外（含 TLS）
-curl -s https://relay.corn323.com/health
-```
-
-回應範例：
+回應形狀（欄位以 `crates/fi-relay/src/app.rs` 的 `health` 為準）：
 
 ```json
 {
   "ok": true,
-  "service": "fan-interactify-relay",
-  "protocolVersion": 1,
-  "build": {
-    "version": "2.0.0",
-    "commit": "<40 字元 Git Commit>",
-    "builtAt": "2026-12-13T00:00:00.000Z",
-    "dirty": false
-  },
+  "build": { "commit": "<RELAY_BUILD_COMMIT>", "dirty": false },
+  "resources": { "rssBytes": 73400320 },
+  "nodeId": "node-1",
   "sessions": 0,
   "clients": 0,
   "connections": 0,
-  "uptime": 42,
-  "capacity": {
-    "sessions": 30,
-    "clientsPerSession": 1000,
-    "p2pClientsPerSession": 500,
-    "connections": 5000,
-    "connectionsPerIp": 1500
-  },
-  "resources": {
-    "rssBytes": 73400320,
-    "heapUsedBytes": 20971520,
-    "loadAverage": [0.12, 0.08, 0.05],
-    "cpuCount": 2
-  }
+  "droppedMotions": 0,
+  "droppedFrames": 0,
+  "maxBufferedBytes": 524288,
+  "protocolVersion": 1
 }
 ```
 
-部署後必須確認 `build.commit` 等於本次部署的 Commit，且 `dirty` 為 `false`。
-`/health` 不會回傳任何 Token、Host Key 或環境變數。
+部署後確認：`ok=true`、`nodeId` 符合該節點、`build.commit` 等於本次部署的
+commit、雙節點 `protocolVersion` 相同。`/health` 不回傳任何 Token 或密鑰值。
 
-## 8. 部署與備份
+## 8. 部署步驟
 
-1. 在本機完成 Commit 與 `npm run build:relay`。
-2. 上傳到 VPS 的暫存目錄（例如 `/tmp/fan-interactify-deploy-<commit>/`）。
-3. 在本機與 VPS 比對 SHA-256：
+1. 在開發機建置（見第 3 節），記錄 SHA256；先完成 Commit 再建置。
+2. 上傳 binary 與 `audience/` 到 VPS 暫存目錄，在本機與 VPS 比對 SHA256。
+3. 備份現況（binary、`audience/`、`relay.env`）到含時間戳的備份目錄。
+4. 將新 `audience/` 先放到 staging 目錄確認完整，再與現行目錄原子換位，避免
+   新舊 JS/CSS 混用；binary 以 `install` 換位並保留權限/擁有者。
+5. 更新 `relay.env`（含 `RELAY_BUILD_COMMIT`），`chmod 600`。
+6. 重啟並驗證：`systemctl restart fan-relay`、觀察 `journalctl -u fan-relay`、
+   本機與對外 `/health`；雙節點再互查 peer 健康（internal 健康路由需 HMAC 簽章，
+   由程式自動呼叫，不需手動）。
+7. 冒煙測試：一場測試 Session（建立 → Host welcome → 觀眾加入送 motion →
+   修改 display 並確認同步）。雙節點時再驗證：觀眾落到分片節點、殺掉分片節點
+   後觀眾故障轉移到存活節點且 clientId 不變（可參考 `tests/browser/` 的本機雙節點
+   E2E 情景，在測試時段執行）。
+8. 穩定後刪除含舊密鑰的暫存備份，不長期保留秘密副本。
 
-   ```powershell
-   Get-FileHash dist-relay/server.cjs -Algorithm SHA256
-   ```
+回復（Rollback）：將備份的 binary、`audience/` 與 `relay.env` 還原到
+`/opt/fan-interactify/`，重啟服務，逐節點確認 `/health`。Session 為記憶體資料，
+回復後以新 Session 重新開台（觀眾重新掃碼）。
 
-   ```bash
-   sha256sum /tmp/fan-interactify-deploy-<commit>/server.cjs
-   ```
+## 9. Session 與重啟
 
-4. 備份現有版本（保留權限與擁有者）：
+Session 存在**記憶體**中：
 
-   ```bash
-   stamp=$(date +%Y%m%d-%H%M%S)
-   sudo cp -a /opt/fan-interactify /opt/fan-interactify.backup-$stamp
-   sudo cp -a /etc/fan-interactify/relay.env /root/relay.env.backup-$stamp
-   sudo chmod 600 /root/relay.env.backup-$stamp
-   ```
+- Relay 程序或 VPS 重啟後，舊 Session 與其 Token 全部失效；桌面程式偵測後會
+  自動建立新 Session、更新 QR Code，觀眾需重新掃描加入。
+- 部署/重啟請安排在非直播時段。
 
-   備份目錄名稱包含時間；`audience.prev/` 不能視為完整備份，因為它只保留觀眾頁面，
-   且不一定是最後一版。
+## 10. 安全檢查清單
 
-5. 先放到 staging，確認完整後再切換，避免新舊 JS/CSS 混用：
-
-   ```bash
-   sudo mkdir -p /opt/fan-interactify-staging
-   sudo cp /tmp/fan-interactify-deploy-<commit>/server.cjs /opt/fan-interactify-staging/
-   sudo cp -a /tmp/fan-interactify-deploy-<commit>/audience /opt/fan-interactify-staging/
-   sudo chown -R fanrelay:fanrelay /opt/fan-interactify-staging
-   sudo cp -a /opt/fan-interactify/audience /opt/fan-interactify/audience.prev
-   sudo mkdir -p /opt/fan-interactify/audience.new
-   sudo cp -a /opt/fan-interactify-staging/audience/. /opt/fan-interactify/audience.new/
-   sudo mv /opt/fan-interactify/audience /opt/fan-interactify/audience.old
-   sudo mv /opt/fan-interactify/audience.new /opt/fan-interactify/audience
-   sudo rm -rf /opt/fan-interactify/audience.old
-   sudo install -o fanrelay -g fanrelay -m 755 /opt/fan-interactify-staging/server.cjs /opt/fan-interactify/server.cjs
-   ```
-
-6. 重啟並檢查：
-
-   ```bash
-   sudo systemctl restart fan-relay.service
-   sudo systemctl status fan-relay.service
-   curl -s https://relay.corn323.com/health
-   ```
-
-## 9. 回復（Rollback）
-
-若 Health Check 失敗或服務無法啟動：
-
-```bash
-sudo cp -a /opt/fan-interactify.backup-<stamp>/server.cjs /opt/fan-interactify/server.cjs
-sudo rm -rf /opt/fan-interactify/audience
-sudo cp -a /opt/fan-interactify.backup-<stamp>/audience /opt/fan-interactify/audience
-sudo cp -a /root/relay.env.backup-<stamp> /etc/fan-interactify/relay.env
-sudo chown root:root /etc/fan-interactify/relay.env
-sudo chmod 600 /etc/fan-interactify/relay.env
-sudo systemctl restart fan-relay.service
-curl -s https://relay.corn323.com/health
-```
-
-回復後確認舊版 `/health` 正常（舊版沒有 `build` 欄位時只能確認 `ok: true` 與服務狀態）。
-確認新版本穩定後，刪除含舊 Host Key 的暫存備份，不要長期保留秘密副本。
-
-## 10. Session 儲存與 VPS 重啟
-
-Session 目前存在**記憶體**中：
-
-- VPS 或 Relay 程序重啟後，所有舊 Session、Host Token、Join Token 都會失效。
-- 直播主的 App 會偵測到 Session 已失效，自動建立新 Session，並更新公開網址與 QR Code。
-- 已經加入的觀眾可能會看到「直播連線已更新」，需要重新掃描新的 QR Code。
-- 已建立的 WebRTC DataChannel 不會因為 Signaling 中斷而被主動關閉，但 Session 重建後仍建議觀眾重新加入。
-
-## 11. 安全性檢查清單
-
-- Relay 只監聽 `127.0.0.1`，不可直接暴露 8787。
-- `relay.env` 權限為 `600`，且不進版本控制。
-- 公開 Relay 不設定 `RELAY_HOST_KEY`；App、EXE、Renderer、Preload、README 或 GitHub 都不得包含共用 Host Key。
-- 反向代理的 Access Log 不記錄完整 Query String（`t=`、`token=`、`credential=`）。
-  Caddy 預設不記錄 query string；若自行開啟 log，請確認格式不包含完整 URI。
-- 觀眾連線使用一次性加入 Token 換取 Server 簽發的 Client ID 與短效 Reconnect Credential；
-  單靠猜測 `cid` 無法取代或冒用其他觀眾。
-- 定期檢查 `/health` 的 `build`、`sessions`、`clients` 與 VPS 記憶體用量。
-
-## 12. 雙 Relay 節點（Relay Pool）
-
-App 內建節點清單（開發時可用 `FAN_INTERACTIFY_RELAY_URLS` 覆寫，或
-`FAN_INTERACTIFY_RELAY_URL` 指定單一節點）。Electron 在建立 Session 前會先探測
-每個節點的 `/health`：
-
-- 必須 `ok: true`、`protocolVersion` 與 App 相同。
-- 以 `sessions / capacity.sessions` 與 `connections / capacity.connections`
-  的最大值作為負載比例，優先選擇負載較低的節點。`connections` 是節點上實際存在的
-  WebSocket 連線數（含 Host 與觀眾），不是各 Session 觀眾數的總和，因此多個 Session
-  共用一台 VPS 時不會被誤判為單一 Session 已滿載。
-- `clients` 仍會回報，但只供觀察；單一 Session 的觀眾上限由 Session admission
-  機制獨立管理。
-- Health 缺少 `connections` 或 `capacity.connections`、格式錯誤或節點不健康時，
-  該節點不會被選為首選（未知負載不視為 0）；全部節點不可用時，仍會依序嘗試一次，
-  避免健康檢查暫時失敗造成無法開台。
-
-**同一場 Session 固定在同一台節點。** Session Store 是 in-memory，兩台 VPS 不共享
-Session；Join URL、Host WebSocket、Signaling、P2P fallback 與顯示設定都會使用建立
-Session 的那台節點。不同直播主的新 Session 才會分到不同節點。
-
-建立 Session 的 POST 會帶 `Idempotency-Key`。若伺服器已建立成功但回應逾時，同一個
-Key 的重試會取回同一個 Session（而非產生孤兒 Session）；Key 只在短時間內保留，且
-綁定建立者 IP。Idempotency 紀錄只存在於收到請求的那台 VPS，兩台不共享。
-
-因此若請求可能已送達原節點，但結果無法確認（逾時、連線中斷、5xx、回應格式錯誤），
-App 不會切換到另一台建立第二個 Session，而是回報
-`SessionCreationOutcomeUnknown`，並保留原節點與同一個 Key 繼續安全重試。只有在能確定
-原節點沒有建立 Session 時（例如 4xx 明確拒絕，或連線尚未建立就失敗），才會 Failover。
-
-節點故障處理原則：
-
-- 短暫斷線先在同一個節點重連；已建立的 P2P DataChannel 不會因 Signaling 中斷而關閉。
-- 原節點確認失效、且能確定沒有建立 Session 時，才會在另一台建立新 Session；
-  新 Session 會有新的 Join URL 與 QR Code，觀眾可能需要重新掃描。
-- 不會把既有 Session 無縫搬到另一台，也不會把同一場觀眾拆到兩台。
-
-部署後請分別確認兩台：
-
-```bash
-curl -s https://relay.corn323.com/health
-curl -s https://relay2.corn323.com/health
-```
-
-兩台的 `build.commit` 應一致且 `dirty` 為 `false`，並確認 `protocolVersion` 相同。
-
-### 全新節點安裝
-
-Ubuntu 26.04 的官方套件已提供與第一台相同版本的 Node.js 22 與 Caddy 2：
-
-```bash
-sudo apt-get update
-sudo apt-get install -y nodejs caddy
-node -v
-caddy version
-```
-
-接著建立與第一台一致的使用者、目錄與 systemd Service：
-
-```bash
-sudo useradd --system --home /opt/fan-interactify --shell /usr/sbin/nologin fanrelay
-sudo mkdir -p /opt/fan-interactify /etc/fan-interactify
-sudo chown -R fanrelay:fanrelay /opt/fan-interactify
-sudo install -m 600 -o root -g root /dev/null /etc/fan-interactify/relay.env
-```
-
-將 `relay.env` 寫入該節點自己的 `RELAY_PUBLIC_URL`（例如
-`https://relay2.corn323.com`），再依第 3 節建立 `fan-relay.service`。
-Caddy 的 A Record 必須先指向此節點，憑證才會成功簽發。
+- Relay 只綁定 `127.0.0.1`，不可直接暴露 8787。
+- `relay.env` 權限 600、不進版本控制；`RELAY_INTERNAL_SECRET` 與
+  `RELAY_CREDENTIAL_SECRET` 只存在於兩節點的 env 檔，絕不寫入日誌或用戶端程式。
+- 公開 Relay 不設定 `RELAY_HOST_KEY`；用戶端不包含任何共用 Host Key。
+- 反向代理存取日誌不得記錄完整 Query String（`t=`、`token=`、`credential=`）；
+  Caddy 預設不記錄 query string，自行開啟 log 時請確認格式。
+- 定期檢查 `/health` 的 `build`、`sessions`、`clients`、`droppedMotions` 與 RSS。
+- 雙節點免於故障的誠實邊界見 [`architecture.md`](architecture.md)「兩節點 HA 的
+  誠實邊界」與 [`security-model.md`](security-model.md)：無多數決共識，靠 epoch
+  fencing 與 primary-only 寫入安全降級。

@@ -1,0 +1,147 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import type {
+  AppRuntimeState,
+  AppSettings,
+  AppVersionInfo,
+  ConnectionMode,
+  RendererWavingItemAsset,
+  SettingsPatch,
+  ShortUrlState,
+  ThemeMode,
+} from './types'
+
+export async function getState(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('get_state')
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>('get_settings')
+}
+
+export async function saveSettings(patch: SettingsPatch): Promise<AppSettings> {
+  return invoke<AppSettings>('save_settings', { patch })
+}
+
+export async function getVersion(): Promise<AppVersionInfo> {
+  return invoke<AppVersionInfo>('get_version')
+}
+
+export async function getQrCode(): Promise<string | null> {
+  return invoke<string | null>('get_qr_code')
+}
+
+export async function getJoinUrl(): Promise<string | null> {
+  return invoke<string | null>('get_join_url')
+}
+
+export async function getShortUrl(): Promise<ShortUrlState> {
+  return invoke<ShortUrlState>('get_short_url')
+}
+
+export async function generateShortUrl(force = false): Promise<ShortUrlState> {
+  return invoke<ShortUrlState>('generate_short_url', { force })
+}
+
+export async function serviceStart(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('service_start')
+}
+
+export async function serviceStop(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('service_stop')
+}
+
+export async function tunnelStart(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('tunnel_start')
+}
+
+export async function tunnelRestart(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('tunnel_restart')
+}
+
+export async function tunnelSetMode(mode: ConnectionMode): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('tunnel_set_mode', { mode })
+}
+
+export async function devicesClear(): Promise<AppRuntimeState> {
+  return invoke<AppRuntimeState>('devices_clear')
+}
+
+export async function wavingItemGetAsset(): Promise<RendererWavingItemAsset | null> {
+  return invoke<RendererWavingItemAsset | null>('waving_item_get_asset')
+}
+
+export async function wavingItemImportImage(): Promise<AppSettings | null> {
+  return invoke<AppSettings | null>('waving_item_import_image')
+}
+
+export async function dataResetSettings(confirm: boolean): Promise<AppSettings> {
+  return invoke<AppSettings>('data_reset_settings', { confirm })
+}
+
+export async function dataClearLegacy(confirm: boolean): Promise<number> {
+  return invoke<number>('data_clear_legacy', { confirm })
+}
+
+export function windowMinimize(): void {
+  void getCurrentWindow().minimize()
+}
+
+export async function windowToggleMaximize(): Promise<boolean> {
+  const win = getCurrentWindow()
+  if (await win.isMaximized()) {
+    await win.unmaximize()
+    return false
+  }
+  await win.maximize()
+  return true
+}
+
+export function windowClose(): void {
+  void getCurrentWindow().hide()
+}
+
+export async function windowIsMaximized(): Promise<boolean> {
+  return getCurrentWindow().isMaximized()
+}
+
+export async function openExternal(url: string): Promise<boolean> {
+  if (!url.startsWith('https://')) {
+    return false
+  }
+  await openUrl(url)
+  return true
+}
+
+export function onState(listener: (payload: AppRuntimeState) => void): Promise<UnlistenFn> {
+  return listen<AppRuntimeState>('event:state', e => listener(e.payload))
+}
+
+export function onThemeChange(listener: (payload: ThemeMode) => void): Promise<UnlistenFn> {
+  return listen<ThemeMode>('event:theme', e => listener(e.payload))
+}
+
+export function onLiveSnapshot(
+  listener: (payload: { updatedAt: number, devices: unknown[] }) => void,
+): Promise<UnlistenFn> {
+  return listen('event:live', e => listener(e.payload as { updatedAt: number, devices: unknown[] }))
+}
+
+export function onMaximizedChange(listener: (payload: boolean) => void): UnlistenFn {
+  const win = getCurrentWindow()
+  let disposed = false
+  let unlisten: UnlistenFn | undefined
+  void win.onResized(async () => {
+    if (!disposed) {
+      listener(await win.isMaximized())
+    }
+  }).then(fn => {
+    unlisten = fn
+  })
+  return () => {
+    disposed = true
+    unlisten?.()
+  }
+}
