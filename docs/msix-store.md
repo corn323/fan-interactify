@@ -29,7 +29,7 @@
 
 解析路徑與 NSIS 版共用 `desktop/src-tauri/src/lib.rs` 的 `build_paths`（`resource_dir()/public|interactionPage|bin`），MSIX 下 `resource_dir()` 即套件安裝目錄，故資源解析邏輯無需為 MSIX 改架構。
 
-CI（`.github/workflows/msix-build.yml`）除建置外會：驗證 manifest Version 四段式與 `tauri.conf.json` 同步、驗證開發憑證主體與 manifest Publisher 一致、列出套件內容核對上表路徑、在 runner 上以管理員信任憑證後實際安裝 → 啟動套件程式 → 自安裝目錄執行 `cloudflared.exe --version` → 解除安裝。Release workflow 的 `build-msix` job 只打包不上架驗證（避免拖住正式發布），其成功與否不影響既有產物（`continue-on-error`），成功時才附加到 GitHub Release 並納入 `SHA256SUMS`。
+CI（`.github/workflows/msix-build.yml`）除建置外會：驗證 manifest Version 四段式與 `tauri.conf.json` 同步、驗證開發憑證主體與 manifest Publisher 一致、列出套件內容核對上表路徑、在 runner 上以管理員信任憑證後實際安裝 → 啟動套件程式 → 以 SHA256 核對安裝目錄內的 `cloudflared.exe` 為釘選版本（WindowsApps 內的執行檔不能由未打包程序直接以路徑啟動，`cloudflared` 係由套件程式本身以子程序啟動，故以雜湊驗證取代直接執行）→ 解除安裝。Release workflow 的 `build-msix` job 只打包不上架驗證（避免拖住正式發布），其成功與否不影響既有產物（`continue-on-error`），成功時才附加到 GitHub Release 並納入 `SHA256SUMS`。
 
 ## 本機建置與側載測試
 
@@ -103,7 +103,7 @@ MSIX 套件未內嵌 WebView2 執行期（與 NSIS 以 bootstrapper 下載安裝
 
 ## 自動驗證覆蓋與未驗證項目
 
-已自動化：MSIX 打包內容清單、身分/版本同步、憑證主體核對、CI runner 實際安裝 + 啟動程序存活 + 安裝目錄內 `cloudflared.exe` 可執行、解除安裝清理、既有 NSIS/ARM64 與前端/核心/E2E CI 不退化。
+已自動化：MSIX 打包內容清單、身分/版本同步、憑證主體核對、CI runner 實際安裝 + 啟動程序存活 + 安裝目錄內 `cloudflared.exe` 的 SHA256 與釘選值一致、解除安裝清理、既有 NSIS/ARM64 與前端/核心/E2E CI 不退化。
 
 尚未由自動化證明（打包情境需人工冒煙）：
 - 套件版內三種連線模式（Quick Tunnel 實際建立公開網址、VPS Relay 雙節點、VPS P2P/WebRTC）完整操作——本機開發者請於啟動後在設定頁逐模式啟動服務，再以手機掃碼加入驗證；OBS 來源 `http://localhost:3001/interactionPage/` 顯示亦同。

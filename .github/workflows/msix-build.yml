@@ -167,8 +167,12 @@ jobs:
 
       # Install verification on the runner: trust the dev cert (admin),
       # install for the current user, confirm the installed layout, launch
-      # the packaged app, and confirm cloudflared execute from the
-      # installed package directory (the Quick Tunnel child-process path).
+      # the packaged app via its AUMID, and confirm the installed
+      # cloudflared is the pinned binary by SHA256. NOTE: executables
+      # inside WindowsApps cannot be started directly by path from an
+      # unpackaged process ("Access is denied") — packaged apps must be
+      # activated via shell:AppsFolder, and cloudflared is spawned by the
+      # packaged app itself, so hash verification replaces direct exec.
       # This does NOT exercise the three connection modes inside the
       # packaged app; see docs/msix-store.md for the manual checklist.
       - name: Install, launch and verify packaged app
@@ -194,8 +198,13 @@ jobs:
               exit 1
             }
           }
-          & (Join-Path $pkg.InstallLocation 'bin\cloudflared.exe') --version
-          if ($LASTEXITCODE -ne 0) { Write-Error "installed cloudflared did not run"; exit 1 }
+          $expectedCloudflared = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba'
+          $actualCloudflared = (Get-FileHash (Join-Path $pkg.InstallLocation 'bin\cloudflared.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "installed cloudflared sha256: $actualCloudflared"
+          if ($actualCloudflared -ne $expectedCloudflared) {
+            Write-Error "installed cloudflared SHA256 mismatch (expected pinned win32-x64)"
+            exit 1
+          }
           Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!FanInteractifyApp"
           Start-Sleep -Seconds 12
           $proc = Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue
