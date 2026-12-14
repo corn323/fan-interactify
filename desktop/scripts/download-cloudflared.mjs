@@ -18,13 +18,16 @@ const artifacts = {
   'darwin-x64': {
     file: 'cloudflared-darwin-amd64.tgz',
     output: 'cloudflared',
-    sha256: '0a36e20797f48bf8db09baa95a99a5f1293ebdc027b46ad9bc82b3166e0d791b',
+    // Re-pinned 2026-12: upstream re-issued the darwin .tgz assets for
+    // 2026.12.0; values verified against the GitHub release asset
+    // digests and the extracted binaries (Mach-O arch + version string).
+    sha256: '09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7',
     archive: true,
   },
   'darwin-arm64': {
     file: 'cloudflared-darwin-arm64.tgz',
     output: 'cloudflared',
-    sha256: '95b34a85e06aa1d11e3b62fc305fa41078f33db0774f9c6ef5a298f52b1ba9dc',
+    sha256: '898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60',
     archive: true,
   },
   'linux-x64': {

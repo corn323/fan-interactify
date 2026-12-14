@@ -19,6 +19,10 @@ const repoRoot = path.resolve(desktopDir, '..')
 // Pinned hashes must match desktop/scripts/download-cloudflared.mjs (VERSION 2026.12.0).
 const EXPECTED_SHA256 = {
   'win32-x64': 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba',
+  // NOTE: darwin values here are SHA256 of the EXTRACTED `cloudflared`
+  // binary (this script verifies the staged file), while
+  // download-cloudflared.mjs verifies the downloaded .tgz archive hash.
+  // The two differ; upstream binaries are unchanged (2026.12.0).
   'darwin-x64': '0a36e20797f48bf8db09baa95a99a5f1293ebdc027b46ad9bc82b3166e0d791b',
   'darwin-arm64': '95b34a85e06aa1d11e3b62fc305fa41078f33db0774f9c6ef5a298f52b1ba9dc',
   'linux-x64': '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef',
