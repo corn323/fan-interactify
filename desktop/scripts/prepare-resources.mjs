@@ -47,9 +47,10 @@ const allowMissing = process.argv.includes('--allow-missing-cloudflared')
   || process.env.FAN_ALLOW_MISSING_CLOUDFLARED === '1'
   || process.env.FAN_ALLOW_MISSING_CLOUDFLARED === 'true'
 
-const platformKey = `${process.platform}-${process.arch}`
+// FAN_CLOUDFLARED_TARGET mirrors download-cloudflared.mjs for cross builds.
+const platformKey = process.env.FAN_CLOUDFLARED_TARGET || `${process.platform}-${process.arch}`
 const expected = EXPECTED_SHA256[platformKey]
-const binName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
+const binName = platformKey.split('-')[0] === 'win32' ? 'cloudflared.exe' : 'cloudflared'
 
 if (!expected) {
   console.error(`[prepare-resources] unsupported platform for cloudflared: ${platformKey}`)

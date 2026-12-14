@@ -1,0 +1,176 @@
+name: Desktop multi-platform builds
+
+# Desktop builds for platforms other than Windows x64 (which is covered by
+# rust-ci.yml's desktop-windows job and release-rust.yml):
+#   macos-arm64    Apple Silicon DMG (native macos-latest)
+#   macos-x64      Intel DMG (cross-compiled on macos-latest)
+#   linux-x64      AppImage + DEB (ubuntu-22.04)
+#   linux-arm64    AppImage + DEB (ubuntu-24.04-arm, native ARM64)
+#   windows-arm64  NSIS setup (windows-11-arm, native ARM64)
+#
+# Reusable via workflow_call (rust-ci.yml gate job + release-rust.yml
+# optional job) and standalone via workflow_dispatch. Every artifact is
+# uploaded as `desktop-<id>`; callers attach whichever were produced.
+#
+# Signing: all builds here are UNSIGNED. macOS builds use an ad-hoc
+# signature (APPLE_SIGNING_IDENTITY="-") so Apple Silicon can execute
+# them locally; the DMGs are not notarized and Gatekeeper may still warn
+# on first launch — this project has no Apple Developer signing, by
+# design (no paid certificates). Windows ARM64 bundles the amd64
+# cloudflared.exe (upstream publishes no windows-arm64 build) which runs
+# under Windows' x64 emulation. See docs/signing.md / docs/msix-store.md.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: macos-arm64
+            runs-on: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg,app
+            cloudflared-target: darwin-arm64
+            verify-pattern: '*.dmg'
+            upload-path: 'target/aarch64-apple-darwin/release/bundle/dmg/*.dmg'
+          - id: macos-x64
+            runs-on: macos-latest
+            target: x86_64-apple-darwin
+            bundles: dmg,app
+            cloudflared-target: darwin-x64
+            verify-pattern: '*.dmg'
+            upload-path: 'target/x86_64-apple-darwin/release/bundle/dmg/*.dmg'
+          - id: linux-x64
+            runs-on: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+            cloudflared-target: linux-x64
+            verify-pattern: '*.AppImage'
+            upload-path: |
+              target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+          - id: linux-arm64
+            runs-on: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: appimage,deb
+            cloudflared-target: linux-arm64
+            verify-pattern: '*.AppImage'
+            upload-path: |
+              target/aarch64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              target/aarch64-unknown-linux-gnu/release/bundle/deb/*.deb
+          - id: windows-arm64
+            runs-on: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: nsis
+            # No upstream windows-arm64 cloudflared exists (checked the
+            # 2026.12.0 release assets); bundle the pinned amd64 binary,
+            # executed via Windows x64 emulation on ARM64.
+            cloudflared-target: win32-x64
+            verify-pattern: '*_arm64-setup.exe'
+            upload-path: 'target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe'
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 75
+    env:
+      FAN_CLOUDFLARED_TARGET: ${{ matrix.cloudflared-target }}
+      TAURI_SIGNING_PRIVATE_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable, ${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.id }}
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Tauri Linux prerequisites (WebKitGTK 4.1 + GTK + tray + AppImage).
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf file
+
+      # The macOS archive builds need the .build marker next to the binary
+      # for the downloader's cache fast-path; list all three shapes.
+      - name: Cache cloudflared (pinned, ${{ matrix.cloudflared-target }})
+        uses: actions/cache@v4
+        with:
+          path: |
+            desktop/resources/bin/cloudflared
+            desktop/resources/bin/cloudflared.exe
+            desktop/resources/bin/cloudflared.build
+          key: cloudflared-${{ matrix.cloudflared-target }}-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256, ${{ matrix.cloudflared-target }})
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage Tauri resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      # Native targets run the staged binary; the cross-compiled macOS x64
+      # build instead verifies the staged binary's architecture (an x86_64
+      # binary cannot execute on the ARM64 runner).
+      - name: Verify staged cloudflared
+        shell: bash
+        run: |
+          if [ "${{ matrix.id }}" = "macos-x64" ]; then
+            file desktop/resources/bin/cloudflared
+            file desktop/resources/bin/cloudflared | grep -qi "x86_64"
+          else
+            bin=$(find desktop/resources/bin -maxdepth 1 -name 'cloudflared*' ! -name '*.build' ! -name '*.tgz' | head -n 1)
+            echo "staged cloudflared: $bin"
+            "$bin" --version
+          fi
+
+      - name: Build Tauri bundle (${{ matrix.id }}, unsigned)
+        working-directory: desktop
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        env:
+          # Ad-hoc signature for macOS (required for arm64 binaries to run
+          # locally); empty elsewhere. No Apple certificate exists here.
+          APPLE_SIGNING_IDENTITY: ${{ startsWith(matrix.id, 'macos') && '-' || '' }}
+
+      - name: Verify bundle output
+        shell: bash
+        run: |
+          find "target/${{ matrix.target }}/release/bundle" -maxdepth 3 -type f | sort
+          found=$(find "target/${{ matrix.target }}/release/bundle" -name '${{ matrix.verify-pattern }}' | head -n 1)
+          if [ -z "$found" ]; then
+            echo "expected bundle output '${{ matrix.verify-pattern }}' not found" >&2
+            exit 1
+          fi
+          echo "bundle output: $found"
+
+      - name: Upload desktop bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.id }}
+          path: ${{ matrix.upload-path }}
+          if-no-files-found: error
+          retention-days: 14

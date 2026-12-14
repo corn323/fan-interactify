@@ -41,7 +41,11 @@ const artifacts = {
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const binDir = path.join(desktopDir, 'resources', 'bin')
-const key = `${process.platform}-${process.arch}`
+// FAN_CLOUDFLARED_TARGET (e.g. darwin-x64) selects the artifact for
+// cross builds (macOS x64 DMG built on an ARM64 runner, Windows x64
+// cloudflared bundled into the Windows ARM64 build because upstream
+// publishes no windows-arm64 binary). Default: the build host platform.
+const key = process.env.FAN_CLOUDFLARED_TARGET || `${process.platform}-${process.arch}`
 const artifact = artifacts[key]
 
 if (!artifact) {

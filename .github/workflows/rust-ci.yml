@@ -393,6 +393,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  desktop-platforms:
+    # macOS (arm64 + x64 cross), Linux (x64 + arm64 native), Windows ARM64
+    # desktop bundles via the reusable desktop-platforms workflow. Build
+    # verification only (artifacts uploaded); runtime acceptance on those
+    # platforms is manual — see docs/signing.md platform notes.
+    name: Desktop multi-platform builds (macOS/Linux/Windows ARM64)
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    uses: ./.github/workflows/desktop-platforms.yml
+
   desktop-e2e-windows:
     # Real Tauri desktop E2E on Windows: WebdriverIO remote() driving the
     # official cargo tauri-driver + Edge WebDriver against the compiled
