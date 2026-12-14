@@ -227,8 +227,25 @@ impl LiveState {
         n
     }
 
+    /// Configured time-to-live for a device with no heartbeat, in ms.
+    pub fn ttl_ms(&self) -> u64 {
+        self.ttl_ms
+    }
+
     pub fn cleanup(&self) -> usize {
-        let cutoff = Self::now_ms().saturating_sub(self.ttl_ms);
+        self.cleanup_at(Self::now_ms())
+    }
+
+    /// Remove every device whose last heartbeat is older than the TTL
+    /// relative to `at_ms`. Staleness is (re-)evaluated under the inner
+    /// lock against this fixed cutoff, so a heartbeat/motion `touch`
+    /// that lands before the lock is acquired refreshes `last_seen`
+    /// and the device survives this tick — scheduling delays can only
+    /// postpone removal, never cause a live audience to be reaped.
+    /// Returns the number of devices removed; a snapshot is scheduled
+    /// only when at least one device was actually removed.
+    pub fn cleanup_at(&self, at_ms: u64) -> usize {
+        let cutoff = at_ms.saturating_sub(self.ttl_ms);
         let removed_ids: Vec<String> = {
             let mut inner = self.inner.lock().unwrap();
             let dead: Vec<String> = inner
@@ -336,6 +353,130 @@ mod tests {
         assert_eq!(snap.devices.len(), 1);
         assert_eq!(snap.devices[0].rotation, 1);
         assert!(ls.remove("a"));
+        assert_eq!(ls.count(), 0);
+    }
+
+    fn seen_of(ls: &LiveState, id: &str) -> u64 {
+        ls.snapshot()
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .expect("device present")
+            .last_seen
+    }
+
+    /// Heartbeat (`touch`) refreshes `last_seen`; cleanup at exactly
+    /// TTL-after-last-seen keeps the device, one ms past it reaps it.
+    #[test]
+    fn ttl_cleanup_keeps_heartbeating_device_then_reaps_after_expiry() {
+        let ls = LiveState::new(1_000, 10, 0);
+        ls.add_device_with_id("a").unwrap();
+        ls.touch("a");
+        let seen = seen_of(&ls, "a");
+        assert_eq!(ls.cleanup_at(seen + 1_000), 0, "exactly at TTL: kept");
+        assert!(ls.has("a"));
+        assert_eq!(ls.cleanup_at(seen + 1_001), 1, "past TTL: reaped");
+        assert!(!ls.has("a"));
+        assert_eq!(ls.count(), 0);
+        assert!(ls.snapshot().devices.is_empty());
+    }
+
+    /// Several devices expiring in the same tick are reaped together;
+    /// a survivor with a fresher heartbeat keeps its insertion slot.
+    #[test]
+    fn ttl_cleanup_reaps_multiple_expired_and_keeps_fresh_survivor() {
+        let ls = LiveState::new(1_000, 10, 0);
+        ls.add_device_with_id("a").unwrap();
+        ls.add_device_with_id("b").unwrap();
+        ls.add_device_with_id("c").unwrap();
+        // Refresh only c until its last_seen is strictly newer than a/b.
+        let ab_seen = seen_of(&ls, "a").max(seen_of(&ls, "b"));
+        for _ in 0..10_000 {
+            ls.touch("c");
+            if seen_of(&ls, "c") > ab_seen {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(seen_of(&ls, "c") > ab_seen, "c must be strictly fresher");
+        // Cutoff ab_seen+1: a/b (<= ab_seen) expire, c survives.
+        assert_eq!(ls.cleanup_at(ab_seen + 1_001), 2);
+        let snap = ls.snapshot();
+        assert_eq!(snap.devices.len(), 1);
+        assert_eq!(snap.devices[0].id, "c");
+        assert_eq!(ls.count(), 1);
+    }
+
+    /// Bye / ClientLeft-equivalent removal is immediate and does not
+    /// depend on any TTL tick; a later tick only reaps true expiries.
+    #[test]
+    fn remove_is_immediate_and_idempotent() {
+        let ls = LiveState::new(1_000, 10, 0);
+        ls.add_device_with_id("x").unwrap();
+        ls.add_device_with_id("y").unwrap();
+        assert!(ls.remove("x"), "first remove reports the device");
+        assert!(!ls.remove("x"), "second remove is a no-op");
+        assert_eq!(ls.count(), 1);
+        assert_eq!(ls.snapshot().devices[0].id, "y");
+        let y_seen = seen_of(&ls, "y");
+        assert_eq!(ls.cleanup_at(y_seen + 1_001), 1, "only y expires now");
+        assert_eq!(ls.count(), 0);
+    }
+
+    /// Reconnect safety both ways: (1) rejoining under the same id
+    /// before the tick refreshes last_seen, so the stale expiry must
+    /// not reap the new membership (and must not duplicate the order
+    /// slot); (2) rejoining after a reap creates a clean device.
+    #[test]
+    fn rejoin_same_id_is_immune_to_stale_expiry() {
+        let ls = LiveState::new(1_000, 10, 0);
+        ls.add_device_with_id("a").unwrap();
+        ls.update_gamma("a", 40.0);
+        let stale_seen = seen_of(&ls, "a");
+        // Ensure the rejoin's last_seen is strictly newer (ms resolution).
+        for _ in 0..10_000 {
+            ls.add_device_with_id("a");
+            if seen_of(&ls, "a") > stale_seen {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let fresh_seen = seen_of(&ls, "a");
+        assert!(fresh_seen > stale_seen);
+        assert_eq!(ls.snapshot().devices.len(), 1, "no duplicate slot");
+        assert_eq!(
+            ls.cleanup_at(stale_seen + 1_001),
+            0,
+            "stale tick must not reap the rejoined device"
+        );
+        assert!(ls.has("a"));
+        // Expire for real, then rejoin: fresh device, rotation reset.
+        assert_eq!(ls.cleanup_at(fresh_seen + 1_001), 1);
+        let rejoined = ls.add_device_with_id("a").unwrap();
+        assert_eq!(rejoined.rotation, 0);
+        assert_eq!(ls.count(), 1);
+        assert_eq!(ls.cleanup_at(rejoined.last_seen + 1_000), 0);
+        assert!(ls.has("a"));
+    }
+
+    /// No expiry -> no removal and no snapshot broadcast; an actual
+    /// reap publishes exactly the post-reap snapshot.
+    #[test]
+    fn cleanup_broadcasts_only_when_it_removes() {
+        let ls = LiveState::new(1_000, 10, 0);
+        let mut rx = ls.subscribe();
+        ls.add_device_with_id("a").unwrap();
+        // frame_ms == 0 flushes synchronously on join; drain it.
+        assert!(rx.try_recv().is_ok());
+        let seen = seen_of(&ls, "a");
+        assert_eq!(ls.cleanup_at(seen + 1_000), 0);
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing removed => no snapshot broadcast"
+        );
+        assert_eq!(ls.cleanup_at(seen + 1_001), 1);
+        let snap = rx.try_recv().expect("reap publishes a snapshot");
+        assert!(snap.devices.is_empty(), "snapshot reflects removal");
         assert_eq!(ls.count(), 0);
     }
 }

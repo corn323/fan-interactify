@@ -17,6 +17,12 @@ const SHUTDOWN_GRACEFUL_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// stop always terminates with the listener actually dropped.
 const SERVER_GRACEFUL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Period of the TTL reaper that removes audiences which vanished
+/// without Bye/ClientLeft. Device TTL itself (15s, see
+/// `LiveState::default`) is several heartbeat intervals (4s), so a 5s
+/// tick only bounds removal latency to TTL..TTL+5s.
+const TTL_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 use crate::assets::WavingItemStore;
 use crate::database::AppDatabase;
 use crate::live_state::LiveState;
@@ -389,6 +395,21 @@ impl AppService {
         self.get_state()
     }
 
+    /// One TTL reaper tick: drop devices whose last heartbeat is older
+    /// than the TTL relative to `at_ms` and, when (and only when) at
+    /// least one device was removed, push the new runtime state so the
+    /// host audience count updates. The matching `LiveSnapshot` flows
+    /// through `LiveState`'s own throttled subscribers (OBS/desktop
+    /// lightsticks) from inside `cleanup_at`.
+    fn run_ttl_cleanup_at(&self, at_ms: u64) -> usize {
+        let removed = self.live.cleanup_at(at_ms);
+        if removed > 0 {
+            tracing::debug!("ttl cleanup removed {removed} expired audience device(s)");
+            self.emit_state();
+        }
+        removed
+    }
+
     /// Single writer for the served public URL: keeps the QR cache and
     /// OBS `/live` subscribers in lockstep with `ctx.public_url` so the
     /// settings QR, the OBS QR and the actual join URL can never diverge.
@@ -555,10 +576,16 @@ impl AppService {
             }
         });
         // Keep last_snapshot fresh even with no /live clients (mirrors
-        // localServer.startLiveSubscription).
+        // localServer.startLiveSubscription). Membership changes also
+        // push AppRuntimeState from here: every removal path in every
+        // mode (socket close, Bye, ClientLeft, TTL reap, manual clear)
+        // flows through LiveState snapshots, so the host audience count
+        // cannot stay stale in any mode. Motion-only snapshots (same
+        // device count) never re-emit.
         let mut live_rx = self.live.subscribe();
         let last_snap = self.ctx.last_snapshot.clone();
-        let mut shutdown_rx_snap = shutdown_rx;
+        let mut shutdown_rx_snap = shutdown_rx.clone();
+        let snap_svc: std::sync::Weak<Self> = Arc::downgrade(self);
         let t3 = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -570,15 +597,61 @@ impl AppService {
                     }
                     snap = live_rx.recv() => {
                         match snap {
-                            Some(s) => *last_snap.lock().unwrap() = s,
+                            Some(s) => {
+                                let prev_count =
+                                    last_snap.lock().unwrap().devices.len();
+                                let count_changed = prev_count != s.devices.len();
+                                *last_snap.lock().unwrap() = s;
+                                if count_changed {
+                                    if let Some(svc) = snap_svc.upgrade() {
+                                        svc.emit_state();
+                                    }
+                                }
+                            }
                             None => break,
                         }
                     }
                 }
             }
         });
+        // TTL reaper (one per service generation, tied to the same
+        // graceful-shutdown watch and registered in server_tasks so
+        // stop_server_tasks awaits it): audiences that disappear
+        // without Bye/ClientLeft — killed app, lost network, half-open
+        // socket — are removed from LiveState (snapshot + host count
+        // follow from the reap) instead of lingering as ghosts.
+        // MissedTickBehavior::Skip prevents a catch-up burst after a
+        // scheduling stall, and cleanup_at re-checks last_seen under
+        // the LiveState lock, so delayed ticks cannot reap live peers.
+        // The Weak upgrade keeps this task from extending AppService's
+        // own lifetime if stopped out-of-band.
+        let mut shutdown_rx_cleanup = shutdown_rx.clone();
+        let cleanup_svc: std::sync::Weak<Self> = Arc::downgrade(self);
+        let t4 = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(TTL_CLEANUP_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip the immediate first tick: a fresh generation has
+            // just been cleared/rotated by the start path.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown_rx_cleanup.changed() => {
+                        if changed.is_err() || *shutdown_rx_cleanup.borrow() {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {
+                        let Some(svc) = cleanup_svc.upgrade() else {
+                            break;
+                        };
+                        svc.run_ttl_cleanup_at(now_ms());
+                    }
+                }
+            }
+        });
         if self.shutting_down.load(Ordering::SeqCst) {
-            for t in [t1, t2, t3] {
+            for t in [t1, t2, t3, t4] {
                 t.abort();
                 let _ = t.await;
             }
@@ -597,7 +670,7 @@ impl AppService {
         // drained; if it is not, it is still stopped and awaited here.
         let old_tasks = {
             let mut guard = self.server_tasks.lock().unwrap();
-            std::mem::replace(&mut *guard, vec![t1, t2, t3])
+            std::mem::replace(&mut *guard, vec![t1, t2, t3, t4])
         };
         let old_shutdown = {
             let mut guard = self.server_shutdown.lock().unwrap();
@@ -1079,7 +1152,12 @@ impl AppService {
                 }
                 AudienceEvent::Heartbeat { .. } => self.live.touch(&client_id),
                 AudienceEvent::Bye { .. } => {
-                    self.live.remove(&client_id);
+                    // Immediate removal; push the new count right away
+                    // (the snapshot keeper would also catch it, but do
+                    // not depend on a throttled flush for membership).
+                    if self.live.remove(&client_id) {
+                        self.emit_state();
+                    }
                 }
             },
         }
@@ -1270,6 +1348,137 @@ mod tests {
         }
         let err = svc.clear_legacy().unwrap_err();
         assert!(err.contains("清除舊裝置資料失敗"), "err: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ttl_cleanup_updates_host_count_and_pushes_only_on_removal() {
+        let (svc, dir) = test_service("ttlcount");
+        let mut state_rx = svc.subscribe_state();
+        svc.live.add_device_with_id("dev1").unwrap();
+        let seen = svc
+            .live
+            .snapshot()
+            .devices
+            .iter()
+            .find(|d| d.id == "dev1")
+            .unwrap()
+            .last_seen;
+        let ttl = svc.live.ttl_ms();
+        // Exactly at the boundary the device survives; no state push.
+        assert_eq!(svc.run_ttl_cleanup_at(seen + ttl), 0);
+        assert!(svc.live.has("dev1"));
+        assert!(
+            state_rx.try_recv().is_err(),
+            "no removal => no runtime-state broadcast"
+        );
+        // One ms past expiry: reaped, snapshot/count drop, state pushed.
+        assert_eq!(svc.run_ttl_cleanup_at(seen + ttl + 1), 1);
+        assert_eq!(svc.live.count(), 0);
+        assert_eq!(svc.get_state().device_count, 0);
+        let pushed = state_rx.try_recv().expect("removal pushes runtime state");
+        assert_eq!(pushed.device_count, 0);
+        assert!(
+            state_rx.try_recv().is_err(),
+            "exactly one push per reaping tick"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ttl_cleanup_keeps_device_whose_heartbeat_just_refreshed() {
+        let (svc, dir) = test_service("ttlheartbeat");
+        svc.live.add_device_with_id("dev1").unwrap();
+        svc.live.touch("dev1");
+        let seen_after_touch = svc
+            .live
+            .snapshot()
+            .devices
+            .iter()
+            .find(|d| d.id == "dev1")
+            .unwrap()
+            .last_seen;
+        let ttl = svc.live.ttl_ms();
+        assert_eq!(svc.run_ttl_cleanup_at(seen_after_touch + ttl), 0);
+        assert!(svc.live.has("dev1"), "refreshed heartbeat survives tick");
+        assert_eq!(svc.run_ttl_cleanup_at(seen_after_touch + ttl + 1), 1);
+        assert!(!svc.live.has("dev1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VPS-path membership semantics at the host boundary: Bye and
+    /// ClientLeft remove immediately, Heartbeat refreshes, and a late
+    /// heartbeat for an already-removed id must not resurrect it.
+    #[tokio::test]
+    async fn host_events_bye_clientleft_remove_and_heartbeat_keeps() {
+        use fi_protocol::AudienceEvent;
+        let (svc, dir) = test_service("hostevents");
+        svc.live.add_device_with_id("bye-dev").unwrap();
+        svc.live.add_device_with_id("left-dev").unwrap();
+        svc.live.add_device_with_id("hb-dev").unwrap();
+
+        svc.handle_host_event(fi_transport::HostEvent::Audience {
+            client_id: "bye-dev".into(),
+            event: AudienceEvent::Bye { seq: 7, ts: 1 },
+            via_p2p: false,
+        })
+        .await;
+        assert!(!svc.live.has("bye-dev"), "Bye removes immediately");
+        assert_eq!(svc.get_state().device_count, 2);
+
+        svc.handle_host_event(fi_transport::HostEvent::ClientLeft {
+            client_id: "left-dev".into(),
+        })
+        .await;
+        assert!(!svc.live.has("left-dev"), "ClientLeft removes immediately");
+        assert_eq!(svc.get_state().device_count, 1);
+
+        svc.handle_host_event(fi_transport::HostEvent::Audience {
+            client_id: "hb-dev".into(),
+            event: AudienceEvent::Heartbeat { seq: 3, ts: 1 },
+            via_p2p: false,
+        })
+        .await;
+        assert!(svc.live.has("hb-dev"), "Heartbeat keeps membership");
+
+        svc.handle_host_event(fi_transport::HostEvent::Audience {
+            client_id: "bye-dev".into(),
+            event: AudienceEvent::Heartbeat { seq: 8, ts: 2 },
+            via_p2p: false,
+        })
+        .await;
+        assert!(
+            !svc.live.has("bye-dev"),
+            "late heartbeat must not resurrect a removed device"
+        );
+        assert_eq!(svc.live.count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The TTL reaper is one of the per-generation server tasks:
+    /// present exactly once while running (duplicate starts do not
+    /// duplicate it), awaited away on stop, recreated on restart.
+    #[tokio::test]
+    async fn ttl_reaper_task_follows_service_lifecycle() {
+        let (svc, dir) = test_service("ttltask");
+        let task_count = || svc.server_tasks.lock().unwrap().len();
+        assert_eq!(task_count(), 0);
+        let st = svc.start_service().await;
+        assert_eq!(st.service.status, "running");
+        // 2 servers + snapshot keeper + TTL reaper.
+        assert_eq!(task_count(), 4);
+        let st = svc.start_service().await;
+        assert_eq!(st.service.status, "running");
+        assert_eq!(task_count(), 4, "duplicate start spawns no second reaper");
+        let st = svc.stop_service().await;
+        assert_eq!(st.service.status, "stopped");
+        assert_eq!(task_count(), 0, "stop awaits the reaper task");
+        let st = svc.start_service().await;
+        assert_eq!(st.service.status, "running");
+        assert_eq!(task_count(), 4, "restart recreates one reaper");
+        let st = svc.stop_service().await;
+        assert_eq!(st.service.status, "stopped");
+        assert_eq!(task_count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

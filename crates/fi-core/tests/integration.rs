@@ -64,6 +64,34 @@ async fn wait_until<F: Fn() -> bool>(what: &str, timeout: std::time::Duration, f
     panic!("timed out waiting for {what}");
 }
 
+/// Poll the local `/api/state` snapshot until it holds exactly
+/// `expected` devices (bounded, then panic with context).
+async fn wait_for_devices(http: &reqwest::Client, local_port: u16, expected: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let api: serde_json::Value = http
+            .get(format!("http://127.0.0.1:{local_port}/api/state"))
+            .send()
+            .await
+            .expect("state request")
+            .json()
+            .await
+            .expect("state json");
+        let n = api["snapshot"]["devices"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(usize::MAX);
+        if n == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {expected} device(s) in snapshot (last seen {n})"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 async fn port_listening(port: u16) -> bool {
     tokio::time::timeout(
         std::time::Duration::from_millis(300),
@@ -305,6 +333,32 @@ async fn local_servers_and_ws_flow() {
         }
         other => panic!("expected init, got {other:?}"),
     }
+
+    // Bye removes the audience immediately (no TTL wait).
+    ws.send(Message::Text(
+        serde_json::json!({"type":"bye","seq":2,"ts":2000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    wait_for_devices(&http, local_port, 0).await;
+
+    // Abrupt disconnect (drop without Bye) is also cleaned up promptly
+    // by the socket-close path.
+    let (mut ws2, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{public_port}/ws?t={token}"))
+            .await
+            .expect("second audience ws");
+    let welcome2 = tokio::time::timeout(std::time::Duration::from_secs(5), ws2.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(welcome2, Message::Text(_)));
+    wait_for_devices(&http, local_port, 1).await;
+    drop(ws2);
+    wait_for_devices(&http, local_port, 0).await;
 
     let _ = ws.close(None).await;
     let _ = live.close(None).await;

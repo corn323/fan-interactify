@@ -40,8 +40,9 @@ jobs:
           fi
           ws_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           pkg_version=$(node -p "require('./desktop/package.json').version")
-          if [ "$VERSION" != "$ws_version" ] || [ "$VERSION" != "$pkg_version" ]; then
-            echo "version mismatch: input=$VERSION workspace=$ws_version desktop=$pkg_version" >&2; exit 1
+          tauri_version=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          if [ "$VERSION" != "$ws_version" ] || [ "$VERSION" != "$pkg_version" ] || [ "$VERSION" != "$tauri_version" ]; then
+            echo "version mismatch: input=$VERSION workspace=$ws_version desktop=$pkg_version tauri=$tauri_version" >&2; exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "unsigned-release version=$VERSION"

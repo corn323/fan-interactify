@@ -32,6 +32,12 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 - 觀眾端：支援方向感測器的行動裝置與現代瀏覽器；iPhone 需在提示時允許動作與方向權限
 - 桌面程式執行期需要 WebView2（安裝包以 bootstrapper 下載安裝）
 
+## 安裝（一般使用者，Windows）
+
+1. 從本專案的 GitHub Releases 頁面下載 Windows NSIS 安裝包（`Fan-Interactify_<版本>_x64-setup.exe`），執行安裝（以目前使用者身分安裝，不需系統管理員權限）。
+2. 安裝包未經 Authenticode 簽章，Windows SmartScreen 可能跳出警告；確認檔案來自本專案官方來源後，可點「更多資訊」→「仍要執行」。
+3. 安裝程式會透過 bootstrapper 下載安裝 WebView2 執行期元件（需要網路；已安裝者不會重複安裝）。
+
 ## 使用方式
 
 1. 開啟 Fan-Interactify，程式先顯示首頁；切換到「設定」分頁。
@@ -43,6 +49,8 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 7. 結束後回「設定」按下「停止服務」。
 
 公開網址是臨時的：重新建立連線後 QR Code 與短網址都會改變，需要重新分享。
+
+觀眾關閉頁面或斷線後，主播端會在約 15 至 20 秒內（每 4 秒心跳、逾時清理）自動把該裝置從互動畫面與在線人數中移除，不必等到服務重啟；觀眾重新掃描 QR Code 即可重新加入。
 
 ## 架構概覽
 
@@ -61,7 +69,7 @@ OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=
 
 - **Quick Tunnel**：桌面程式附帶 SHA256 釘選的 `cloudflared`，把本機 3001 臨時公開；免設定的免費方案，網址每次重啟都改變。
 - **VPS Relay（`vps-relay`）**：經 Rust Relay 對外，雙節點分片與故障轉移，適合較多觀眾。
-- **VPS P2P（`vps-p2p`）**：主播端 WebRTC 應答器已實作（`fi-transport` 的 `p2p-webrtc` feature，桌面版預設啟用）：觀眾建立 DataChannel 直連主播電腦，協商／連線失敗的觀眾自動改走 Relay，畫面顯示的 `p2pCount` 為實際直連數。直連會增加主播電腦負擔並可能暴露網路位址，單場上限 500 人（設定上限，未做大規模實測承諾）。詳見 [`docs/p2p-plan.md`](docs/p2p-plan.md)。
+- **VPS P2P（`vps-p2p`）**：主播端 WebRTC 應答器已實作（`fi-transport` 的 `p2p-webrtc` feature，桌面版預設啟用）：觀眾建立 DataChannel 直連主播電腦，協商／連線失敗的觀眾自動改走 Relay（P2P 僅使用免費 STUN、無 TURN，在對稱型 NAT 等環境下常會失敗，自動備援到 Relay 是正常路徑、不是錯誤），畫面顯示的 `p2pCount` 為實際直連數。直連會增加主播電腦負擔，且連線雙方可能看到彼此的公網 IP 與網路位址，單場上限 500 人（設定上限，未做大規模實測承諾）。詳見 [`docs/p2p-plan.md`](docs/p2p-plan.md)。
 
 ## OBS 設定
 
@@ -172,7 +180,7 @@ npm run tauri build -- --bundles nsis
   交叉編譯、Audience 瀏覽器 E2E、Tauri Desktop E2E（Windows，官方 tauri-driver +
   本機雙 Relay，見 `tests/desktop/`）、`cargo audit`。只驗證目前正式架構。
 - **Release**（`.github/workflows/release-rust.yml`）：僅手動觸發。輸入版本必須同時等於
-  Cargo workspace 版本與 `desktop/package.json` 版本；預設只產出未簽章產物
+  Cargo workspace 版本、`desktop/package.json` 版本與 `desktop/src-tauri/tauri.conf.json` 版本；預設只產出未簽章產物
   （Windows NSIS、Linux ARM64 Relay binary）與 SHA256SUMS，`publish=true` 才建立
   GitHub Release（不自動建立版本標籤）。未核准前不要執行 publish。
 
@@ -228,6 +236,17 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 - 手機沒有反應：允許瀏覽器動作與方向權限（iPhone 需點允許）；確認手機與電腦皆有網路。
 - VPS 模式失敗：先以 `/health` 確認每個節點可達與版本一致；私有 Relay 需設 `FAN_INTERACTIFY_RELAY_HOST_KEY`。
 - 關閉視窗後程式還在：程式會留在系統匣，點圖示即可重新開啟；右鍵可結束程式。
+
+## 安全與隱私注意事項
+
+- QR Code 與公開網址內含本次工作階段的加入權杖（Token）：請勿把完整網址、QR Code 畫面或截圖公開分享給無關人士，換發/重啟服務即可使舊權杖失效。
+- 請勿分享主播端 Token、私有 Relay 的 Host Key、完整 SDP 或 ICE Candidate 等連線資訊；回報問題時也不需要提供這些內容。
+- P2P 直連模式下，連線雙方可能看到彼此的公網 IP 與網路位址；不希望暴露時可改用 VPS Relay 模式。
+- 本專案未宣稱完成大型直播壓力測試、滲透測試或 DDoS 防護驗證；容量數字為設定上限，實際上限受主播機器、網路與 NAT 環境限制。
+
+## 問題回報
+
+請至 [GitHub Issues](https://github.com/corn323/fan-interactify/issues) 回報，並附上：程式版本、作業系統、使用的連線模式（Quick Tunnel / VPS P2P / VPS Relay）、重現步驟與畫面截圖。請勿貼上含權杖的完整公開網址、私有 Relay Host Key、完整 SDP/ICE 內容或公眾無法合理取得的敏感資訊；必要時請以私下管道聯絡維護者（見下方作者資訊）。
 
 ## 專案結構
 

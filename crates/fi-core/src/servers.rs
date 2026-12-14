@@ -234,6 +234,15 @@ async fn run_public_socket(
     let mut window_count: u32 = 0;
     let device_id = device.id.clone();
     loop {
+        // LiveState membership is authoritative for this socket: once
+        // the device is gone (TTL reaper after a heartbeat stall,
+        // manual clear, ...), close instead of lingering invisible —
+        // the audience rejoins through the normal welcome path.
+        // Heartbeating peers refresh last_seen under the same lock the
+        // reaper checks, so an active socket is never cut here.
+        if !ctx.live.has(&device_id) {
+            break;
+        }
         tokio::select! {
             biased;
             msg = socket.recv() => {
