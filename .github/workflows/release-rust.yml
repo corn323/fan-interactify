@@ -41,8 +41,12 @@ jobs:
           ws_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           pkg_version=$(node -p "require('./desktop/package.json').version")
           tauri_version=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          msix_version=$(node -e "const fs=require('fs'); const s=fs.readFileSync('desktop/msix/Package.appxmanifest','utf8'); const m=s.match(/<Identity[^>]*Version=\"([^\"]+)\"/); console.log(m?m[1]:'');")
           if [ "$VERSION" != "$ws_version" ] || [ "$VERSION" != "$pkg_version" ] || [ "$VERSION" != "$tauri_version" ]; then
             echo "version mismatch: input=$VERSION workspace=$ws_version desktop=$pkg_version tauri=$tauri_version" >&2; exit 1
+          fi
+          if [ "$VERSION.0" != "$msix_version" ]; then
+            echo "MSIX version mismatch: input=$VERSION.0 manifest=$msix_version (desktop/msix/Package.appxmanifest Identity Version)" >&2; exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "unsigned-release version=$VERSION"
@@ -191,20 +195,221 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # MSIX (Microsoft Store path) is ADDITIVE: this job must never block the
+  # NSIS installer or the ARM64 Relay. continue-on-error + the publish
+  # job's `if` below guarantee publish proceeds with the original two
+  # artifacts if MSIX packing fails for any reason. The produced package
+  # is development self-signed with the placeholder identity from
+  # desktop/msix/Package.appxmanifest (local sideload verification only,
+  # NOT a trusted signature, NOT the Store-delivered package).
+  build-msix:
+    name: MSIX (x64, dev self-signed, optional)
+    needs: validate
+    continue-on-error: true
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      WINAPP_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Cache cloudflared (pinned version)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      - name: Install WinApp CLI (winget, pinned fallback)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            winget install --id Microsoft.WinAppCli --source winget --accept-package-agreements --accept-source-agreements --silent
+          }
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            $url = 'https://github.com/microsoft/winappcli/releases/download/v0.8.0/winappcli_x64.msix'
+            $expected = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
+            $dest = Join-Path $env:RUNNER_TEMP 'winappcli_x64.msix'
+            Invoke-WebRequest -Uri $url -OutFile $dest
+            $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { Write-Error "winappcli MSIX SHA256 mismatch: $actual"; exit 1 }
+            Add-AppxPackage -Path $dest
+          }
+          winapp --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Tauri app (release, no bundle)
+        working-directory: desktop
+        run: npm run tauri build -- --no-bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      - name: Pack MSIX (dev self-signed) + verify contents
+        run: node desktop/scripts/pack-msix.mjs --skip-build
+
+      - name: Upload MSIX (dev self-signed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix-dev-${{ needs.validate.outputs.version }}
+          path: desktop/msix/*.msix
+          if-no-files-found: error
+          retention-days: 14
+
+  # SignPath Foundation (free OSS Authenticode signing) integration.
+  # DISABLED BY DEFAULT: runs only when the maintainer has been approved
+  # by SignPath Foundation and set repo variable SIGNPATH_ENABLED=true
+  # plus SIGNPATH_ORGANIZATION_ID / SIGNPATH_PROJECT_SLUG /
+  # SIGNPATH_SIGNING_POLICY_SLUG variables and the SIGNPATH_API_TOKEN
+  # secret (see docs/signing.md "SignPath 申請與啟用"). Until then this
+  # job is skipped and the release ships the unsigned NSIS as before.
+  # Only our own binaries (the NSIS installer built here) are submitted;
+  # the upstream cloudflared.exe inside stays unsigned, as required by
+  # SignPath's "sign your own binaries only" policy.
+  sign-windows:
+    name: SignPath Authenticode (disabled until approved)
+    if: vars.SIGNPATH_ENABLED == 'true'
+    needs: [validate, build-windows]
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download unsigned installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-unsigned-${{ needs.validate.outputs.version }}
+          path: signpath-input
+
+      - name: Upload installer as SignPath input artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-input-${{ needs.validate.outputs.version }}
+          path: signpath-input/*.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Submit signing request to SignPath.io
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ github.workspace }}/signed-output
+          parameters: |
+            version: "${{ needs.validate.outputs.version }}"
+
+      - name: Upload signed installer artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-${{ needs.validate.outputs.version }}
+          path: signed-output/**
+          if-no-files-found: warn
+          retention-days: 14
+
   publish:
-    if: inputs.publish
-    needs: [validate, build-windows, build-relay-arm64]
+    # Runs when publish=true AND the two original artifacts succeeded.
+    # build-msix / sign-windows results never gate publishing: their
+    # artifacts are attached only when present (see download steps with
+    # continue-on-error below). `!cancelled()` + explicit result checks
+    # (instead of the default implicit success()) keep a failed optional
+    # job from skipping the release.
+    if: inputs.publish && !cancelled() && needs.build-windows.result == 'success' && needs.build-relay-arm64.result == 'success'
+    needs: [validate, build-windows, build-relay-arm64, build-msix, sign-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download artifacts
+      - name: Download Windows NSIS installer (unsigned)
         uses: actions/download-artifact@v4
         with:
+          name: windows-unsigned-${{ needs.validate.outputs.version }}
           path: dist
-          pattern: '*'
-          merge-multiple: true
+
+      - name: Download ARM64 Relay binary
+        uses: actions/download-artifact@v4
+        with:
+          name: fi-relay-linux-arm64-${{ needs.validate.outputs.version }}
+          path: dist
+
+      # Optional additive artifacts: absent (job failed/skipped) must not
+      # fail the release; the original NSIS + Relay files above are the
+      # mandatory publish set.
+      - name: Download MSIX if built
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: msix-dev-${{ needs.validate.outputs.version }}
+          path: dist
+
+      - name: Download SignPath-signed installer if produced
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-signed-${{ needs.validate.outputs.version }}
+          path: signed-dist
+
+      - name: Prepare dist (prefer signed installer) + release notes
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          signed=false
+          signed_exe=$(find signed-dist -name '*.exe' -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$signed_exe" ]; then
+            echo "SignPath-signed installer found: $signed_exe (replaces unsigned)"
+            cp -f "$signed_exe" dist/
+            signed=true
+          fi
+          msix_file=$(find dist -maxdepth 1 -name '*.msix' -type f | head -n 1 || true)
+          {
+            echo "Fan-Interactify v$VERSION (Rust stack)."
+            echo
+            if [ "$signed" = "true" ]; then
+              echo "Windows installer: Authenticode-signed via SignPath Foundation (see docs/signing.md)."
+            else
+              echo "Windows installer: UNSIGNED (Windows SmartScreen may warn). Verify the download with SHA256SUMS below; do not disable security features to install it."
+            fi
+            echo "Windows NSIS installer: Fan-Interactify_${VERSION}_x64-setup.exe"
+            if [ -n "$msix_file" ]; then
+              echo "MSIX: $(basename "$msix_file") is a DEVELOPMENT SELF-SIGNED sideload package with a temporary placeholder identity. It is NOT trusted by Microsoft, is NOT the Microsoft Store package, and only installs after trusting its dev certificate — the NSIS installer above is the recommended GitHub download. See docs/msix-store.md."
+            fi
+            echo "Relay: fi-relay (linux-arm64 binary for Oracle A1)."
+            echo "Built by the Release (Rust stack) workflow with publish=true. Signing / download-source details: docs/signing.md"
+          } > notes.md
+          echo "SIGNED=$signed" >> "$GITHUB_ENV"
+          cat notes.md
 
       - name: Checksums
         run: |
@@ -220,7 +425,12 @@ jobs:
           if gh release view "v$VERSION" > /dev/null 2>&1; then
             echo "Release v$VERSION already exists"; exit 1
           fi
+          if [ "${SIGNED:-false}" = "true" ]; then
+            title="Fan-Interactify v$VERSION (Rust stack)"
+          else
+            title="Fan-Interactify v$VERSION (Rust stack, unsigned)"
+          fi
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
-            --title "Fan-Interactify v$VERSION (Rust stack, unsigned)" \
-            --notes "Unsigned artifacts (Windows SmartScreen may warn). Built by Release (Rust stack) workflow with publish=true. Relay: linux-arm64 binary for Oracle A1. See docs/signing.md."
+            --title "$title" \
+            --notes-file notes.md

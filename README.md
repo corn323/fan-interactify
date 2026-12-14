@@ -14,7 +14,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 | 觀眾頁面 | `audience/` |
 | OBS 互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
 
-深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[未簽章說明](docs/signing.md)。
+深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)。
 
 ## 主要功能
 
@@ -34,9 +34,15 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 ## 安裝（一般使用者，Windows）
 
-1. 從本專案的 GitHub Releases 頁面下載 Windows NSIS 安裝包（`Fan-Interactify_<版本>_x64-setup.exe`），執行安裝（以目前使用者身分安裝，不需系統管理員權限）。
-2. 安裝包未經 Authenticode 簽章，Windows SmartScreen 可能跳出警告；確認檔案來自本專案官方來源後，可點「更多資訊」→「仍要執行」。
-3. 安裝程式會透過 bootstrapper 下載安裝 WebView2 執行期元件（需要網路；已安裝者不會重複安裝）。
+依下載來源不同，簽章狀態與安裝方式如下（詳細區分見 [`docs/signing.md`](docs/signing.md)）：
+
+| 下載來源 | 簽章狀態 | 安裝方式 |
+|---|---|---|
+| GitHub Releases 的 NSIS 安裝包（**建議一般使用者用這個**） | 未經 Authenticode 簽章 | 下載 `Fan-Interactify_<版本>_x64-setup.exe` 執行安裝（目前使用者身分，不需管理員權限）；可用 `SHA256SUMS` 核對檔案 |
+| GitHub Releases 附加的 MSIX（進階/開發驗證） | 開發自簽、**暫時身分**，非 Microsoft 受信任簽章 | 僅供側載驗證：須以管理員先信任其開發憑證才能安裝（步驟見 [`docs/msix-store.md`](docs/msix-store.md)）；一般使用者請改用上方 NSIS |
+| Microsoft Store | 上架後由 Microsoft Store 重新簽章交付 | **尚未上架**：待維護者於 Partner Center 保留身分並提交通過後才有此來源；上架完成後本表會更新 |
+
+NSIS 安裝包未簽章，Windows SmartScreen 可能跳出警告；確認檔案來自本專案官方來源（並核對 SHA256SUMS）後，可點「更多資訊」→「仍要執行」。**不需要、也不要為了安裝而關閉 Defender、SmartScreen 或 Smart App Control**；被 Smart App Control 阻擋的未簽章程式請改用其他受信任來源或回報問題。安裝程式會透過 bootstrapper 下載安裝 WebView2 執行期元件（需要網路；已安裝者不會重複安裝）。
 
 ## 使用方式
 
@@ -172,6 +178,10 @@ npm run tauri build -- --bundles nsis
 `desktop/scripts/verify-tunnel.mjs` 可單獨驗證 cloudflared Quick Tunnel 是否可達公開網址：
 `node desktop/scripts/verify-tunnel.mjs`。
 
+MSIX（Microsoft WinApp CLI，官方指引：<https://learn.microsoft.com/en-us/windows/apps/dev-tools/winapp-cli/guides/tauri>）：
+本機以 `winget install Microsoft.WinAppCli --source winget` 安裝 WinApp CLI 後，在 `desktop/` 執行
+`npm run pack:msix` 產生開發自簽套件（暫時身分，僅供側載驗證），或加 `--no-sign` 產出未簽署的商店提交格式（需先換上 Partner Center 正式身分）。流程、限制與提交步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
+
 ## GitHub Actions / Release
 
 - **Rust CI**（`.github/workflows/rust-ci.yml`）：push 到 `main` 與 Pull Request 時執行
@@ -179,15 +189,16 @@ npm run tauri build -- --bundles nsis
   check/build、Tauri Windows 建置與 NSIS（含 cloudflared 驗證）、Relay ARM64
   交叉編譯、Audience 瀏覽器 E2E、Tauri Desktop E2E（Windows，官方 tauri-driver +
   本機雙 Relay，見 `tests/desktop/`）、`cargo audit`。只驗證目前正式架構。
+- **MSIX Build**（`.github/workflows/msix-build.yml`）：獨立 workflow，以 Microsoft WinApp CLI 打包 x64 MSIX（開發自簽、暫時身分），驗證套件內容並在 runner 上實際安裝/啟動/解除安裝後上傳 artifact；失敗不影響 Rust CI 與 Release。此 workflow 與下方 Release 的 MSIX 附加檔案皆非 Microsoft 受信任簽章。
 - **Release**（`.github/workflows/release-rust.yml`）：僅手動觸發。輸入版本必須同時等於
-  Cargo workspace 版本、`desktop/package.json` 版本與 `desktop/src-tauri/tauri.conf.json` 版本；預設只產出未簽章產物
-  （Windows NSIS、Linux ARM64 Relay binary）與 SHA256SUMS，`publish=true` 才建立
-  GitHub Release（不自動建立版本標籤）。未核准前不要執行 publish。
+  Cargo workspace 版本、`desktop/package.json` 版本、`desktop/src-tauri/tauri.conf.json` 版本與 MSIX manifest 四段式版本；預設只產出未簽章產物
+  （Windows NSIS、Linux ARM64 Relay binary，以及可選的開發自簽 MSIX）與 SHA256SUMS，`publish=true` 才建立
+  GitHub Release（不自動建立版本標籤）。MSIX 建置失敗時仍照常發布 NSIS 與 ARM64 Relay（MSIX 僅成功時附加）；未核准前不要執行 publish。
 
 ## 資料儲存位置
 
 - 設定與裝置資料：SQLite 檔案 `fan-interactify.db`，Windows 預設在
-  `%APPDATA%\fan-interactify\`（可用環境變數 `FI_USER_DATA_DIR` 覆寫）。既有
+  `%APPDATA%\fan-interactify\`（可用環境變數 `FI_USER_DATA_DIR` 覆寫）。以 MSIX 套件安裝時 `%APPDATA%` 由系統虛擬化至套件資料區，與 NSIS 版並不互通、也不自動遷移；轉換前請備份上述資料夾，解除安裝 MSIX 也會移除其套件資料（詳見 [`docs/msix-store.md`](docs/msix-store.md)）。既有
   `userData.db` 的觀眾裝置紀錄會在啟動時匯入並備份（`legacy_*` 表），可在設定頁清除。
 - 自訂應援物圖片：資料目錄內的 `waving-items/`（隨機檔名，PNG/WebP）。
 - 主題偏好儲存在 WebView 的 `localStorage`（`fan-interactify-theme`）。
@@ -221,7 +232,7 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 
 - **P2P 為機會型最佳化**：WebRTC 直連需穿透雙方 NAT（目前只有免費 STUN、無 TURN），部分觀眾會協商失敗並自動改走 Relay；直連成功時觀眾可能得知主播網路位址。跨網路成功率與大規模資源量測尚待實機驗證（見 [`docs/p2p-plan.md`](docs/p2p-plan.md)）。
 - **Bootstrap 固定入口未部署**：`audience/bootstrap.html` 程式已備妥，但尚未部署到固定網域；未設定 `FAN_INTERACTIFY_BOOTSTRAP_URL` 前，QR 直指 Primary，Primary 在被掃描前故障時觀眾頁面無法載入。
-- **未簽章**：安裝包未經 Authenticode 簽章，SmartScreen 可能提示，見 [`docs/signing.md`](docs/signing.md)。
+- **簽章狀態**：GitHub 的 NSIS 安裝包未經 Authenticode 簽章（SmartScreen 可能提示）；GitHub 附加的 MSIX 為暫時身分的開發自簽（非受信任簽章）；Microsoft Store **尚未上架**，SignPath Foundation 簽章**尚未核准**。各來源差異見 [`docs/signing.md`](docs/signing.md)，MSIX/上架步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
 - **Quick Tunnel 為臨時連線**：免費且網址易變，不保證穩定度；觀眾人數多時建議使用 VPS 模式。
 - **容量上限**：本機 LiveState 最多 1000 位裝置、Relay 每 Session 中繼 1000 位、P2P 直連上限 500 人（設定上限）；實際上限受直播主機器與上行頻寬限制。
 - **平台**：Windows 為主要支援；macOS 目前未完整實機測試。

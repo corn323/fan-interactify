@@ -1,0 +1,224 @@
+name: MSIX Build (WinApp CLI, dev self-signed)
+
+# Independent from Rust CI and from the Release workflow on purpose:
+# an MSIX failure here must never block the NSIS installer or the ARM64
+# Relay release. This workflow only proves the Microsoft WinApp CLI
+# packaging path (https://learn.microsoft.com/en-us/windows/apps/dev-tools/
+# winapp-cli/guides/tauri) end to end on a Windows runner:
+#   stage Tauri release exe + resources -> winapp pack (dev cert)
+#   -> verify package contents -> install -> launch -> uninstall.
+#
+# The produced .msix is DEVELOPMENT SELF-SIGNED with the placeholder
+# identity in desktop/msix/Package.appxmanifest. It is not a trusted
+# Microsoft signature, is not the package the Store would deliver, and
+# must not be presented as either (see docs/msix-store.md).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: msix-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  WINAPP_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  changes:
+    name: Detect docs-only changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute docs_only
+        id: detect
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          base="${PR_BASE_SHA:-$BEFORE_SHA}"
+          files=""
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git rev-parse --verify "$base" >/dev/null 2>&1; then
+            files=$(git diff --name-only "$base...$HEAD_SHA" || true)
+          else
+            files=$(git diff --name-only HEAD~1...HEAD 2>/dev/null || true)
+          fi
+          docs_only=false
+          if [ -n "$files" ]; then
+            docs_only=true
+            while IFS= read -r f; do
+              case "$f" in
+                docs/*|*.md) ;;
+                *) docs_only=false ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  msix-windows:
+    name: MSIX pack + install/launch verification (x64, dev self-signed)
+    if: needs.changes.outputs.docs_only != 'true'
+    needs: changes
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msix-windows
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Same strict cloudflared policy as the NSIS jobs: the MSIX must ship
+      # the pinned, hash-verified binary or the job fails here.
+      - name: Cache cloudflared (pinned version)
+        uses: actions/cache@v4
+        with:
+          path: desktop/resources/bin/cloudflared.exe
+          key: cloudflared-win32-x64-${{ hashFiles('desktop/scripts/download-cloudflared.mjs') }}
+
+      - name: Download cloudflared (pinned SHA256)
+        run: node desktop/scripts/download-cloudflared.mjs
+
+      - name: Generate interaction page from source
+        run: node desktop/scripts/build-interaction-page.mjs
+
+      - name: Stage Tauri resources + verify cloudflared hash (strict)
+        run: node desktop/scripts/prepare-resources.mjs
+
+      - name: Verify staged cloudflared runs
+        shell: pwsh
+        run: |
+          & desktop/resources/bin/cloudflared.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Official distribution is winget (Microsoft.WinAppCli 0.8.0). Fall
+      # back to the pinned GitHub release MSIX (SHA256 from the winget
+      # manifest) when winget is unavailable on the runner image.
+      - name: Install WinApp CLI (winget, pinned fallback)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            winget install --id Microsoft.WinAppCli --source winget --accept-package-agreements --accept-source-agreements --silent
+          }
+          if (-not (Get-Command winapp -ErrorAction SilentlyContinue)) {
+            $url = 'https://github.com/microsoft/winappcli/releases/download/v0.8.0/winappcli_x64.msix'
+            $expected = 'da9498585c3fafcec29891e4db4d3bd28d19725a4b3aa6a42d90d042c862eaff'
+            $dest = Join-Path $env:RUNNER_TEMP 'winappcli_x64.msix'
+            Invoke-WebRequest -Uri $url -OutFile $dest
+            $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { Write-Error "winappcli MSIX SHA256 mismatch: $actual"; exit 1 }
+            Add-AppxPackage -Path $dest
+          }
+          winapp --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # --no-bundle: the MSIX layout stages the exe + resource directories
+      # itself (desktop/scripts/pack-msix.mjs); NSIS bundling is the
+      # desktop-windows job's job.
+      - name: Build Tauri app (release, no bundle)
+        working-directory: desktop
+        run: npm run tauri build -- --no-bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ""
+
+      - name: Pack MSIX (dev self-signed) + verify contents
+        run: node desktop/scripts/pack-msix.mjs --skip-build
+
+      - name: Verify dev certificate publisher matches manifest
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content desktop/msix/Package.appxmanifest
+          $publisher = $manifest.Package.Identity.Publisher
+          $password = ConvertTo-SecureString 'password' -AsPlainText -Force
+          $cert = Get-PfxCertificate -FilePath desktop/msix/devcert.pfx -Password $password
+          Write-Output "manifest publisher: $publisher"
+          Write-Output "certificate subject: $($cert.Subject)"
+          if ($cert.Subject -ne $publisher) {
+            Write-Error "dev certificate subject does not match manifest Publisher"
+            exit 1
+          }
+
+      # Install verification on the runner: trust the dev cert (admin),
+      # install for the current user, confirm the installed layout, launch
+      # the packaged app, and confirm cloudflared execute from the
+      # installed package directory (the Quick Tunnel child-process path).
+      # This does NOT exercise the three connection modes inside the
+      # packaged app; see docs/msix-store.md for the manual checklist.
+      - name: Install, launch and verify packaged app
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem desktop/msix/*.msix | Select-Object -First 1
+          if (-not $msix) { Write-Error "no .msix produced"; exit 1 }
+          winapp cert install desktop/msix/devcert.pfx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Runner images may default to no-sideload; allow trusted-app
+          # sideloading (admin on the runner) before installing.
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowAllTrustedApps -Value 1 -Type DWord
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
+          Add-AppxPackage -Path $msix.FullName
+          $pkg = Get-AppxPackage -Name FanInteractifyDevTemporary
+          if (-not $pkg) { Write-Error "package not registered after Add-AppxPackage"; exit 1 }
+          Write-Output "package: $($pkg.PackageFullName) version=$($pkg.Version)"
+          Write-Output "install location: $($pkg.InstallLocation)"
+          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest')) {
+            if (-not (Test-Path (Join-Path $pkg.InstallLocation $rel))) {
+              Write-Error "installed layout missing: $rel"
+              exit 1
+            }
+          }
+          & (Join-Path $pkg.InstallLocation 'bin\cloudflared.exe') --version
+          if ($LASTEXITCODE -ne 0) { Write-Error "installed cloudflared did not run"; exit 1 }
+          Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!FanInteractifyApp"
+          Start-Sleep -Seconds 12
+          $proc = Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue
+          if (-not $proc) { Write-Error "packaged app process did not stay running after launch"; exit 1 }
+          $proc | Select-Object Id, ProcessName, MainWindowTitle | Format-List | Out-String | Write-Output
+          Write-Output "packaged app launched and stayed running"
+
+      - name: Uninstall packaged app (cleanup)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process fan-interactify-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $pkg = Get-AppxPackage -Name FanInteractifyDevTemporary -ErrorAction SilentlyContinue
+          if ($pkg) {
+            Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction SilentlyContinue
+            Write-Output "removed test package $($pkg.PackageFullName)"
+          }
+
+      - name: Upload MSIX artifact (dev self-signed, placeholder identity)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-interactify-msix-devselfsigned
+          path: desktop/msix/*.msix
+          if-no-files-found: warn
+          retention-days: 14

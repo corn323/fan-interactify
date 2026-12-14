@@ -18,6 +18,11 @@ target/
 desktop/node_modules/
 desktop/dist/
 desktop/resources/
+desktop/msix-staging/
+desktop/msix/*.msix
+desktop/msix/*.msixbundle
+desktop/msix/devcert.pfx
+desktop/msix/*.cer
 desktop/src-tauri/gen/
 desktop/src-tauri/target/
 tests/browser/node_modules/
