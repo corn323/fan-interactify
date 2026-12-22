@@ -4,12 +4,12 @@
 
 | 下載來源 | 檔案 | 簽章狀態 | 狀態 |
 |---|---|---|---|
-| GitHub Releases | Windows NSIS 安裝包 `Fan-Interactify_<版>_x64-setup.exe` | **未簽章**（Authenticode） | 正式發布管道（一般使用者建議由此下載） |
+| GitHub Releases | Windows NSIS 安裝包 `Fan-Interactify_<版>_x64-setup.exe` | **未簽章**（Authenticode） | 正式發布管道之一；未簽章，可能被 Smart App Control 直接阻擋，Windows 一般使用者建議改用下方 Store 版 |
 | GitHub Releases（附加） | `Fan-Interactify_2.0.0.0_x64_DevSelfSigned.msix` | **開發自簽**（暫時身分 `CN=FanInteractify Dev Temporary`，預設密碼的開發憑證；manifest 為 `desktop/msix/Package.Dev.appxmanifest`） | 僅供本機/CI 側載驗證，**不是**受信任簽章 |
-| Microsoft Store | `Fan-Interactify_<版>_<架構>_UnsignedForStore.msix`（正式身分、未簽章，提交用格式） | 提交本身未簽章；認證通過後由 Microsoft Store 以其憑證**重新簽章**後交付 | **身分已保留**（`corn323.Fan-Interactify`／`CN=28872353-F7BD-4081-9A07-F78441E64297`／`corn323`），套件可產出；**尚未提交**，見 `docs/msix-store.md` |
+| Microsoft Store | 商店交付的 MSIX（提交套件為 `Fan-Interactify_<版>_<架構>_UnsignedForStore.msix`，正式身分、未簽章） | 提交本身未簽章；認證通過後由 Microsoft Store 以其憑證**重新簽章**後交付 | **已上架**（v2.0.0，[商店頁面](https://apps.microsoft.com/detail/9pc5v0cfmt98)，Store ID `9PC5V0CFMT98`，身分 `corn323.Fan-Interactify`）；上架主因是避開 Smart App Control 對未簽章程式的阻擋，Windows 一般使用者建議由此安裝，見 `docs/msix-store.md` |
 | GitHub Releases（未來，核准後） | NSIS 安裝包 | SignPath Foundation 憑證（經 SignPath.io 簽章） | **尚未申請核准**，GitHub Actions 整合已預備但預設停用（見下節） |
 
-本專案**不購買**任何程式碼簽章憑證、不使用付費服務、不在 Repository 存放憑證或私鑰。未取得正式核准前，所有產物一律如上標示，不得宣稱受信任。
+本專案**不購買**任何程式碼簽章憑證、不使用付費服務、不在 Repository 存放憑證或私鑰。GitHub Releases 的產物一律如上標示，不得宣稱受信任；唯一受信任的交付是 Microsoft Store 版（由微軟重新簽章）。
 
 ## 桌面多平台建置現況（2.0.0 起）
 
@@ -28,8 +28,8 @@ Release 另附下列桌面安裝包，皆由 `.github/workflows/desktop-platform
 寫安裝說明或回報問題時，請勿混用以下概念：
 
 1. **SmartScreen 下載信譽警告**：瀏覽器/Windows 依「檔案是否具受信任憑證簽章 + 下載信譽」顯示的提示。未簽章或新簽章檔案可能出現；點「更多資訊」確認來源後執行是標準做法，**不需要也不應關閉 Defender / SmartScreen**。
-2. **Smart App Control（SAC）**：Windows 11 的應用程式信任阻擋機制。新出現或未受信任的程式可能被直接阻擋（不是只跳警告）。具受信任憑證簽章或經 Microsoft Store 交付的程式較不受影響；**開發自簽憑證不能通過 SAC，MSIX 本身也不保證繞過 SAC**。
-3. **Microsoft Store 簽章與交付**：提交的套件經 Store 審核後，由 Microsoft 以與該應用程式身分綁定的憑證重新簽章，再透過 Store 交付使用者。這是唯一「下載即受信任」的管道，但前提是**已在 Partner Center 保留身分並通過審核上架**——本專案身分已保留、正式套件可產出，惟目前尚未提交。
+2. **Smart App Control（SAC）**：Windows 11 的應用程式信任阻擋機制。新出現或未受信任的程式可能被直接阻擋（不是只跳警告）。具受信任憑證簽章或經 Microsoft Store 交付的程式較不受影響；**開發自簽憑證不能通過 SAC，MSIX 本身也不保證繞過 SAC**。本專案上架 Microsoft Store（[商店頁面](https://apps.microsoft.com/detail/9pc5v0cfmt98)）正是為了避開 SAC：被 SAC 擋下時不要關閉 SAC，改裝 Store 版即可。
+3. **Microsoft Store 簽章與交付**：提交的套件經 Store 審核後，由 Microsoft 以與該應用程式身分綁定的憑證重新簽章，再透過 Store 交付使用者。這是唯一「下載即受信任」的管道——本專案已通過審核上架（v2.0.0，[商店頁面](https://apps.microsoft.com/detail/9pc5v0cfmt98)），使用者從商店安裝的即是微軟重新簽章的版本。
 4. **自簽憑證 vs 受信任憑證**：自簽憑證（如 WinApp CLI `winapp cert generate` 產出的 `devcert.pfx`，預設密碼 `password` 為公開值）只能讓本機側載安裝（需先把憑證裝入受信任儲存區），其他電腦不會信任它，也不能拿來對使用者宣稱安全。只有由受信任 CA 核發、或經 SignPath Foundation / Microsoft Store 等正式管道完成之簽章，才具跨電腦信任意義。
 
 ## MSIX 三種套件（不可混稱）

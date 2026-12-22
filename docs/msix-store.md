@@ -1,8 +1,8 @@
 # MSIX 與 Microsoft Store 建置／提交手冊
 
-本文件說明 MSIX 套件的產生方式、正式 Microsoft Store Identity、與 NSIS／GitHub Release 的關係、套件內容驗證、Microsoft Store 合規檢查結果，以及提交前尚缺的人工步驟。
+本文件說明 MSIX 套件的產生方式、正式 Microsoft Store Identity、與 NSIS／GitHub Release 的關係、套件內容驗證、Microsoft Store 合規檢查結果，以及提交／更新上架的人工步驟。本專案已上架 Microsoft Store（v2.0.0，https://apps.microsoft.com/detail/9pc5v0cfmt98）。
 
-**定位釐清（重要）**：GitHub Releases 仍是主要公開下載管道（Windows NSIS、Linux AppImage/deb、macOS dmg、Linux ARM64 Relay、SHA256SUMS，原流程不變）。MSIX 是**額外**管道；Microsoft Store 審核通過後由微軟重新簽章交付，才是「下載即受信任」的管道。本專案目前能自行產出的任何 MSIX 都不得宣稱為已上架或受微軟簽章（見 `docs/signing.md` 的套件區分）。本輪僅準備可提交的套件，**不執行** Partner Center 提交、不發布新版 GitHub Release。
+**定位釐清（重要）**：本專案**已上架 Microsoft Store**（v2.0.0，https://apps.microsoft.com/detail/9pc5v0cfmt98），上架主因是避開 Smart App Control（SAC）對未簽章 NSIS 安裝包的直接阻擋；Windows 一般使用者建議從商店安裝，商店交付版由微軟重新簽章，是「下載即受信任」的管道。GitHub Releases 保留為其他平台（Linux AppImage/deb、macOS dmg、Linux ARM64 Relay、SHA256SUMS）與 Windows NSIS 的下載管道，原流程不變。本專案自行產出的任何 MSIX（未簽署提交套件、開發自簽套件）仍不得宣稱為受微軟簽章——只有經商店交付給使用者的版本才是（見 `docs/signing.md` 的套件區分）。
 
 ## 正式 Microsoft Store Identity（唯一正確來源）
 
@@ -15,7 +15,7 @@
 | PublisherDisplayName | `corn323` | `Properties/PublisherDisplayName`（商店顯示的發行商名稱） |
 | Package Family Name | `corn323.Fan-Interactify_xyb6xbqgc9rce` | 由 Windows 以 Name+Publisher 衍生，僅供安裝後以 `Get-AppxPackage` 對照；**不得**填入 Identity Name |
 | Store ID | `9PC5V0CFMT98` | 產品識別，僅供 Partner Center／商店連結使用；不得填入 Publisher 或 Identity Name |
-| Store URL | https://apps.microsoft.com/detail/9PC5V0CFMT98 | 上架後的主要下載頁面（GitHub Releases 保留不變） |
+| Store URL | https://apps.microsoft.com/detail/9pc5v0cfmt98 | 已上架的商店頁面，Windows 一般使用者的主要下載管道（GitHub Releases 保留不變） |
 
 設定位置：`desktop/msix/Package.appxmanifest`（正式身分）。`desktop/scripts/pack-msix.mjs` 在正式模式下會逐字比對上表三項，不符即拒絕打包；`msix-build.yml` 與 `release-rust.yml` 的 validate 步驟也各自驗證。Tauri 的 `identifier`（`com.faninteractify.app`）**不**改：它是本機資料路徑等既有行為的一部分，與 MSIX Identity 是不同概念。
 

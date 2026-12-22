@@ -2,6 +2,8 @@
 
 Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工具。直播主在電腦上啟動本程式，觀眾掃描 QR Code 後用手機的陀螺儀方向感測器揮舞螢光棒，動作即時同步到 OBS 直播畫面。
 
+**Windows 使用者建議直接從 [Microsoft Store](https://apps.microsoft.com/detail/9pc5v0cfmt98) 安裝**（已上架，v2.0.0）：Store 版由 Microsoft 重新簽章交付，不會被 Smart App Control（SAC）當成未受信任程式擋下；GitHub Releases 的 NSIS 安裝包未簽章，可能被 SAC 直接阻擋（見下方「安裝」）。
+
 目前的正式架構為 **Tauri 2（Rust）+ Svelte 5** 桌面程式、**Rust Relay** 與瀏覽器頁面（Audience / OBS）。專案結構：
 
 | 範圍 | 位置 |
@@ -29,7 +31,7 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 依你的系統下載對應檔案（2.0.0 起皆有提供）：
 
-- Windows 10 以上 x64：`Fan-Interactify_<版本>_x64-setup.exe`（NSIS，一般使用者用這個）或測試用 MSIX
+- Windows 10 以上 x64：建議從 [Microsoft Store](https://apps.microsoft.com/detail/9pc5v0cfmt98) 安裝（微軟重新簽章，不會被 Smart App Control 擋）；或 GitHub Releases 的 `Fan-Interactify_<版本>_x64-setup.exe`（NSIS，未簽章）
 - Windows ARM64：`Fan-Interactify_<版本>_arm64-setup.exe`（NSIS；內含 amd64 版 cloudflared 以系統模擬執行）
 - macOS（Apple Silicon / Intel）：`Fan-Interactify_<版本>_aarch64.dmg` / `_x64.dmg`（未公證，打開方式見下載頁的被擋處理說明）
 - Linux x64：`Fan-Interactify_<版本>_amd64.AppImage` 或同版 `.deb`
@@ -45,11 +47,11 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 
 | 下載來源 | 簽章狀態 | 安裝方式 |
 |---|---|---|
-| GitHub Releases 的 NSIS 安裝包（**建議一般使用者用這個**） | 未經 Authenticode 簽章 | 下載 `Fan-Interactify_<版本>_x64-setup.exe` 執行安裝（目前使用者身分，不需管理員權限）；可用 `SHA256SUMS` 核對檔案 |
-| GitHub Releases 附加的 MSIX（進階/開發驗證） | 開發自簽、**暫時身分**，非 Microsoft 受信任簽章 | 僅供側載驗證：須以管理員先信任其開發憑證才能安裝（步驟見 [`docs/msix-store.md`](docs/msix-store.md)）；一般使用者請改用上方 NSIS |
-| Microsoft Store | 上架後由 Microsoft Store 重新簽章交付 | **尚未上架**：正式身分已保留（`corn323.Fan-Interactify`，Store ID `9PC5V0CFMT98`）、未簽署提交套件可產出，尚未送審；上架完成後本表會更新 |
+| [Microsoft Store](https://apps.microsoft.com/detail/9pc5v0cfmt98)（**建議 Windows 一般使用者用這個**） | 由 Microsoft Store 重新簽章交付 | 在商店頁面點安裝即可；已上架（v2.0.0，Store ID `9PC5V0CFMT98`）。上架主因就是避開 Smart App Control（SAC）：未簽章程式可能被 SAC 直接阻擋，Store 版經微軟簽章交付，不受此影響 |
+| GitHub Releases 的 NSIS 安裝包 | 未經 Authenticode 簽章 | 下載 `Fan-Interactify_<版本>_x64-setup.exe` 執行安裝（目前使用者身分，不需管理員權限）；可用 `SHA256SUMS` 核對檔案。SmartScreen 可能跳警告；若被 Smart App Control 直接擋下，請改裝上方 Store 版 |
+| GitHub Releases 附加的 MSIX（進階/開發驗證） | 開發自簽、**暫時身分**，非 Microsoft 受信任簽章 | 僅供側載驗證：須以管理員先信任其開發憑證才能安裝（步驟見 [`docs/msix-store.md`](docs/msix-store.md)）；一般使用者請改用上方 Store 版 |
 
-NSIS 安裝包未簽章，Windows SmartScreen 可能跳出警告；確認檔案來自本專案官方來源（並核對 SHA256SUMS）後，可點「更多資訊」→「仍要執行」。**不需要、也不要為了安裝而關閉 Defender、SmartScreen 或 Smart App Control**；被 Smart App Control 阻擋的未簽章程式請改用其他受信任來源或回報問題。安裝程式會透過 bootstrapper 下載安裝 WebView2 執行期元件（需要網路；已安裝者不會重複安裝）。
+NSIS 安裝包未簽章，Windows SmartScreen 可能跳出警告；確認檔案來自本專案官方來源（並核對 SHA256SUMS）後，可點「更多資訊」→「仍要執行」。**不需要、也不要為了安裝而關閉 Defender、SmartScreen 或 Smart App Control**；被 Smart App Control 阻擋時（SAC 是直接擋、沒有「仍要執行」可點），請改從 [Microsoft Store](https://apps.microsoft.com/detail/9pc5v0cfmt98) 安裝，Store 版由微軟重新簽章，不會被 SAC 擋。安裝程式會透過 bootstrapper 下載安裝 WebView2 執行期元件（需要網路；已安裝者不會重複安裝）。
 
 ## 使用方式
 
@@ -239,7 +241,7 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 
 - **P2P 為機會型最佳化**：WebRTC 直連需穿透雙方 NAT（目前只有免費 STUN、無 TURN），部分觀眾會協商失敗並自動改走 Relay；直連成功時觀眾可能得知主播網路位址。跨網路成功率與大規模資源量測尚待實機驗證（見 [`docs/p2p-plan.md`](docs/p2p-plan.md)）。
 - **Bootstrap 固定入口未部署**：`audience/bootstrap.html` 程式已備妥，但尚未部署到固定網域；未設定 `FAN_INTERACTIFY_BOOTSTRAP_URL` 前，QR 直指 Primary，Primary 在被掃描前故障時觀眾頁面無法載入。
-- **簽章狀態**：GitHub 的 NSIS 安裝包未經 Authenticode 簽章（SmartScreen 可能提示）；GitHub 附加的 MSIX 為暫時身分的開發自簽（非受信任簽章）；Microsoft Store 身分已保留且正式未簽署套件可產出，但**尚未提交、尚未上架**，SignPath Foundation 簽章**尚未核准**。各來源差異見 [`docs/signing.md`](docs/signing.md)，MSIX/上架步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
+- **簽章狀態**：GitHub 的 NSIS 安裝包未經 Authenticode 簽章（SmartScreen 可能提示）；GitHub 附加的 MSIX 為暫時身分的開發自簽（非受信任簽章）；Microsoft Store 版**已上架**（[商店頁面](https://apps.microsoft.com/detail/9pc5v0cfmt98)，v2.0.0），由微軟重新簽章交付，是避開 Smart App Control 阻擋的正式管道；SignPath Foundation 簽章**尚未核准**。各來源差異見 [`docs/signing.md`](docs/signing.md)，MSIX/上架步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
 - **Quick Tunnel 為臨時連線**：免費且網址易變，不保證穩定度；觀眾人數多時建議使用 VPS 模式。
 - **容量上限**：本機 LiveState 最多 1000 位裝置、Relay 每 Session 中繼 1000 位、P2P 直連上限 500 人（設定上限）；實際上限受直播主機器與上行頻寬限制。
 - **平台驗收程度**：Windows x64 有完整桌面 E2E 自動驗證；macOS（arm64/x64）、Linux（x64/arm64）、Windows ARM64 目前僅 CI 建置出安裝包並驗證產物，尚未在各平台實機完整操作驗收（三種連線模式、OBS 畫面皆同），Windows ARM64 的 Quick Tunnel 亦未實測（內含 amd64 版 cloudflared 以模擬執行）。macOS 安裝包未經 Apple 公證，Gatekeeper 可能阻擋第一次打開。
