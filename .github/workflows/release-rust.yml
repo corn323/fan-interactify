@@ -458,7 +458,8 @@ jobs:
           {
             echo "Fan-Interactify v$VERSION"
             echo
-            echo "請照你的系統下載檔案："
+            echo "Windows 使用者建議直接從 Microsoft Store 安裝（已上架）：https://apps.microsoft.com/detail/9pc5v0cfmt98"
+            echo "Store 版由 Microsoft 重新簽章交付，不會被 Smart App Control（SAC）當成未受信任程式擋下；下方 GitHub 的 Windows 安裝包未簽章，可能被 SAC 直接阻擋，這也是本專案上架商店的主因。其他系統請照下面下載檔案："
             echo
             if [ "$signed" = "true" ]; then
               echo "- Windows（x64）：下載 \`Fan-Interactify_${VERSION}_x64-setup.exe\`，雙擊執行安裝即可。電腦要先有 WebView2，安裝程式會自己下載安裝。這個版本有簽章。"
@@ -466,7 +467,7 @@ jobs:
               echo "- Windows（x64）：下載 \`Fan-Interactify_${VERSION}_x64-setup.exe\`，雙擊執行安裝即可。電腦要先有 WebView2，安裝程式會自己下載安裝。"
             fi
             if [ -n "$msix_file" ]; then
-              echo "- Windows（x64）測試版：\`$(basename "$msix_file")\` 是測試用的安裝檔，沒有官方簽章，一般使用者不用下載這個，用第一個就好。"
+              echo "- Windows（x64）測試版：\`$(basename "$msix_file")\` 是測試用的安裝檔，沒有官方簽章，一般使用者不用下載這個，用 Microsoft Store 版就好。"
             fi
             if [ -n "$winarm_setup" ]; then
               echo "- Windows（ARM64）：下載 \`$(basename "$winarm_setup")\`，雙擊安裝即可，裡面的 Quick Tunnel 功能還沒實測，其他功能照常。"
@@ -485,9 +486,11 @@ jobs:
             fi
             echo "- Linux 伺服器（ARM64）：\`fi-relay\` 是放伺服器上跑的程式，給主播用 VPS 連線時當中繼站。你電腦是 Windows 的話不用下載這個。"
             echo
-            echo "被防毒擋掉或刪掉怎麼辦："
+            echo "被 Smart App Control / 防毒擋掉或刪掉怎麼辦："
             echo
-            echo "Windows 安裝檔沒有簽章的話，Windows 可能跳警告擋下來或把檔案刪掉。照這樣做就好："
+            echo "先說結論：被 Smart App Control（SAC）擋下時不要關閉 SAC，直接改裝 Microsoft Store 版（https://apps.microsoft.com/detail/9pc5v0cfmt98）就好，Store 版由微軟重新簽章，不會被 SAC 擋。注意 Store 版（MSIX）與 NSIS 版的資料不互通，換裝前請先備份 %APPDATA%\\fan-interactify\\。"
+            echo
+            echo "堅持用 GitHub 的 Windows 安裝包時，它沒有簽章，Windows 可能跳警告擋下來或把檔案刪掉。照這樣做就好："
             echo
             echo "1. 安裝時跳藍色警告：點「更多資訊」→「仍要執行」。開始前先下載 \`SHA256SUMS.txt\`，對一下檔案有沒有跑掉。"
             echo "2. 檔案被刪掉或被隔離：打開「Windows 安全性」→「病毒與威脅防護」→「保護歷程記錄」，找到 Fan-Interactify，點「還原」。"
