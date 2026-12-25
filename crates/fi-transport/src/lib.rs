@@ -9,8 +9,9 @@
 
 use fi_protocol::{
     parse_negotiation_order_key, AudienceEvent, ConnectionMode, DisplayPayload,
-    HostToServerMessage, NegotiationOrderKey, ServerToHostMessage, SignalData, TransportState,
-    VpsLinkStatus, PROTOCOL_VERSION,
+    HostToServerMessage, InteractionClientMessage, InteractionHostMessage, InteractionSnapshot,
+    NegotiationOrderKey, ServerToHostMessage, SignalData, TransportState, VpsLinkStatus,
+    PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +107,11 @@ pub enum HostEvent {
     },
     Transport(TransportState),
     JoinUrl(Option<String>),
+    InteractionJoinUrl(Option<String>),
+    Interaction {
+        client_id: String,
+        message: InteractionClientMessage,
+    },
     /// Join token extracted from the relay join URL (for QR parity).
     JoinToken(Option<String>),
 }
@@ -122,6 +128,7 @@ pub struct VpsTransportHandle {
     stop: Arc<AtomicBool>,
     stop_tx: watch::Sender<bool>,
     display_tx: Option<mpsc::Sender<DisplayUpdate>>,
+    shared: Arc<Shared>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -142,6 +149,24 @@ impl VpsTransportHandle {
             // Already shut down: hand out a sender whose receiver is gone so
             // late sends fail immediately instead of queueing forever.
             None => mpsc::channel(1).0,
+        }
+    }
+    pub fn publish_interaction_snapshot(&self, snapshot: InteractionSnapshot) {
+        let frame = HostToServerMessage::InteractionBroadcast { snapshot };
+        let Ok(text) = serde_json::to_string(&frame) else {
+            return;
+        };
+        match self.shared.interaction_latest.lock() {
+            Ok(mut guard) => *guard = Some(text),
+            Err(_) => return,
+        }
+        let next = self.shared.interaction_rev.borrow().wrapping_add(1);
+        let _ = self.shared.interaction_rev.send(next);
+    }
+    pub fn send_interaction_message(&self, client_id: String, message: InteractionHostMessage) {
+        let frame = HostToServerMessage::Interaction { client_id, message };
+        if let Ok(text) = serde_json::to_string(&frame) {
+            let _ = self.shared.interaction_target_tx.send(text);
         }
     }
     /// Signal-only stop: wakes every node/display loop (including ones parked
@@ -395,6 +420,9 @@ struct Shared {
     online_nodes: Mutex<usize>,
     events: mpsc::Sender<HostEvent>,
     state_error: Mutex<Option<String>>,
+    interaction_latest: Mutex<Option<String>>,
+    interaction_rev: watch::Sender<u64>,
+    interaction_target_tx: broadcast::Sender<String>,
     /// Live peer connections keyed by client, tagged with the negotiation
     /// generation that created them so stale cleanup can never remove a
     /// newer peer's entry.
@@ -1202,6 +1230,21 @@ fn join_token_of(join_url: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+fn interaction_join_url_from_relay(join_url: &str) -> Option<String> {
+    let mut u = url::Url::parse(join_url).ok()?;
+    let token = u
+        .query_pairs()
+        .find(|(k, _)| k == "t")
+        .map(|(_, v)| v.to_string())?;
+    let session_id = u.path_segments()?.rfind(|s| !s.is_empty())?.to_string();
+    u.set_path("/interactive/");
+    u.set_query(None);
+    u.query_pairs_mut()
+        .append_pair("s", &session_id)
+        .append_pair("t", &token);
+    Some(u.to_string())
+}
+
 pub async fn start_vps_transport(cfg: TransportConfig) -> Result<VpsTransportHandle, String> {
     if cfg.endpoints.is_empty() {
         return Err("no relay endpoints configured".into());
@@ -1243,6 +1286,8 @@ pub async fn start_vps_transport(cfg: TransportConfig) -> Result<VpsTransportHan
     let host_endpoints = select_host_endpoints(&cfg.endpoints, &creator, &created);
     let stop = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
+    let (interaction_rev, _) = watch::channel(0u64);
+    let (interaction_target_tx, _) = broadcast::channel::<String>(256);
     let shared = Arc::new(Shared {
         mode: effective_mode,
         max_peers: cfg.p2p_max_peers,
@@ -1264,6 +1309,9 @@ pub async fn start_vps_transport(cfg: TransportConfig) -> Result<VpsTransportHan
         online_nodes: Mutex::new(0),
         events: cfg.events.clone(),
         state_error: Mutex::new(None),
+        interaction_latest: Mutex::new(None),
+        interaction_rev,
+        interaction_target_tx,
     });
     let join_url_out = bootstrap_base_from_env()
         .and_then(|base| {
@@ -1284,6 +1332,12 @@ pub async fn start_vps_transport(cfg: TransportConfig) -> Result<VpsTransportHan
     let _ = shared
         .events
         .send(HostEvent::JoinToken(join_token_of(&created.join_url)))
+        .await;
+    let _ = shared
+        .events
+        .send(HostEvent::InteractionJoinUrl(
+            interaction_join_url_from_relay(&created.join_url),
+        ))
         .await;
     if created.single_node {
         // Report degradation honestly instead of pretending both nodes host.
@@ -1353,6 +1407,7 @@ pub async fn start_vps_transport(cfg: TransportConfig) -> Result<VpsTransportHan
         stop,
         stop_tx,
         display_tx: Some(display_tx),
+        shared,
         tasks,
     })
 }
@@ -1443,6 +1498,8 @@ fn spawn_node_loop(
         // Outbound signaling frames produced outside the read loop
         // (WebRTC ICE candidates / answers from peer callbacks).
         let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
+        let mut interaction_rev_rx = shared.interaction_rev.subscribe();
+        let mut interaction_target_rx = shared.interaction_target_tx.subscribe();
         let mut delay_ms: u64 = 500;
         while !stop_signalled(&stop_rx) {
             let url = ws_url_for(
@@ -1496,6 +1553,34 @@ fn spawn_node_loop(
                             }
                         }
                     }
+                    changed = interaction_rev_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let latest = shared
+                            .interaction_latest
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        if let Some(frame) = latest {
+                            if ws.send(WsMsg::Text(frame.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    frame = interaction_target_rx.recv() => {
+                        match frame {
+                            Ok(frame) => {
+                                if ws.send(WsMsg::Text(frame.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(n)) => {
+                                tracing::warn!(n, "interaction host frame receiver lagged");
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                     msg = ws.next() => match msg {
                         Some(Ok(WsMsg::Text(text))) => {
                             handle_host_frame(&shared, &text, &mut ws, &out_tx).await;
@@ -1547,6 +1632,20 @@ async fn handle_host_frame<S>(
                     fallback_count: shared.fallback_count.lock().map(|n| *n).unwrap_or(0),
                     error: shared.state_error.lock().ok().and_then(|e| e.clone()),
                 }))
+                .await;
+            let latest = shared
+                .interaction_latest
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            if let Some(frame) = latest {
+                let _ = ws.send(WsMsg::Text(frame.into())).await;
+            }
+        }
+        ServerToHostMessage::Interaction { client_id, message } => {
+            let _ = shared
+                .events
+                .send(HostEvent::Interaction { client_id, message })
                 .await;
         }
         ServerToHostMessage::ClientJoined { client_id } => {
@@ -2769,8 +2868,100 @@ mod tests {
 
     // --- P2P admission + signaling reliability ---
 
+    fn test_handle() -> (VpsTransportHandle, Arc<Shared>) {
+        let shared = test_shared(4);
+        let (stop_tx, _) = watch::channel(false);
+        let handle = VpsTransportHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            stop_tx,
+            display_tx: None,
+            shared: shared.clone(),
+            tasks: Vec::new(),
+        };
+        (handle, shared)
+    }
+
+    #[test]
+    fn interaction_join_url_from_relay_rewrites_path_and_keeps_session_and_token() {
+        let url =
+            interaction_join_url_from_relay("https://relay.example/v1/join/s-123?t=tok%2Babc")
+                .expect("interaction join url");
+        let parsed = url::Url::parse(&url).unwrap();
+        assert_eq!(parsed.path(), "/interactive/");
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![("s".into(), "s-123".into()), ("t".into(), "tok+abc".into())]
+        );
+        assert!(interaction_join_url_from_relay("https://relay.example/no-token").is_none());
+        assert!(interaction_join_url_from_relay("not a url").is_none());
+    }
+
+    #[test]
+    fn interaction_snapshot_and_targeted_message_publish_wire_frames() {
+        let (handle, shared) = test_handle();
+        let mut target_rx = shared.interaction_target_tx.subscribe();
+        let rev_rx = shared.interaction_rev.subscribe();
+        assert_eq!(*rev_rx.borrow(), 0);
+
+        let mut snap = InteractionSnapshot::empty();
+        snap.revision = 3;
+        handle.publish_interaction_snapshot(snap);
+        assert_eq!(*rev_rx.borrow(), 1);
+        let frame = shared.interaction_latest.lock().unwrap().clone().unwrap();
+        let HostToServerMessage::InteractionBroadcast { snapshot } =
+            serde_json::from_str(&frame).unwrap()
+        else {
+            panic!("expected interaction-broadcast");
+        };
+        assert_eq!(snapshot.revision, 3);
+
+        let mut snap = InteractionSnapshot::empty();
+        snap.revision = 4;
+        handle.publish_interaction_snapshot(snap);
+        assert_eq!(*rev_rx.borrow(), 2);
+        let frame = shared.interaction_latest.lock().unwrap().clone().unwrap();
+        let HostToServerMessage::InteractionBroadcast { snapshot } =
+            serde_json::from_str(&frame).unwrap()
+        else {
+            panic!("expected interaction-broadcast");
+        };
+        assert_eq!(snapshot.revision, 4);
+
+        handle.send_interaction_message(
+            "c1".into(),
+            InteractionHostMessage::Rejected {
+                request_id: "r-1".into(),
+                activity_id: Some("act".into()),
+                code: fi_protocol::InteractionErrorCode::RateLimited,
+                message: "slow down".into(),
+            },
+        );
+        let frame = target_rx.try_recv().expect("targeted frame");
+        let HostToServerMessage::Interaction { client_id, message } =
+            serde_json::from_str(&frame).unwrap()
+        else {
+            panic!("expected interaction frame");
+        };
+        assert_eq!(client_id, "c1");
+        assert_eq!(
+            message,
+            InteractionHostMessage::Rejected {
+                request_id: "r-1".into(),
+                activity_id: Some("act".into()),
+                code: fi_protocol::InteractionErrorCode::RateLimited,
+                message: "slow down".into(),
+            }
+        );
+    }
+
     fn test_shared(max_peers: usize) -> Arc<Shared> {
         let (tx, _rx) = mpsc::channel::<HostEvent>(64);
+        let (interaction_rev, _) = watch::channel(0u64);
+        let (interaction_target_tx, _) = broadcast::channel::<String>(256);
         Arc::new(Shared {
             mode: ConnectionMode::VpsP2p,
             max_peers,
@@ -2790,6 +2981,9 @@ mod tests {
             online_nodes: Mutex::new(0),
             events: tx,
             state_error: Mutex::new(None),
+            interaction_latest: Mutex::new(None),
+            interaction_rev,
+            interaction_target_tx,
             #[cfg(feature = "p2p-webrtc")]
             peers: Mutex::new(HashMap::new()),
         })
@@ -5001,6 +5195,10 @@ mod tests {
                         HostEvent::ClientLeft { client_id } => format!("Left({client_id})"),
                         HostEvent::JoinUrl(u) => format!("JoinUrl({u:?})"),
                         HostEvent::JoinToken(t) => format!("JoinToken({t:?})"),
+                        HostEvent::InteractionJoinUrl(u) => format!("InteractionJoinUrl({u:?})"),
+                        HostEvent::Interaction { client_id, .. } => {
+                            format!("Interaction({client_id})")
+                        }
                     })
                     .collect::<Vec<_>>()
             );

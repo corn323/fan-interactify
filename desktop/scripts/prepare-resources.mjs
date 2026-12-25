@@ -79,8 +79,24 @@ for (const file of interactionFiles) {
   fs.copyFileSync(path.join(interactionSource, file), path.join(liveStickTarget, file))
 }
 
+for (const file of [
+  'interactive/index.html',
+  'interactive/interactive.css',
+  'interactive/interactive.js',
+  'interactivePage/index.html',
+  'interactivePage/obs.css',
+  'interactivePage/obs.js',
+]) {
+  if (!fs.existsSync(path.join(repoRoot, file))) {
+    console.error(`[prepare-resources] Missing static page source: ${file}`)
+    process.exit(1)
+  }
+}
+
 copyDir(path.join(repoRoot, 'audience'), path.join(desktopDir, 'resources/public'))
 copyDir(path.join(repoRoot, 'liveStickInteractionPage'), path.join(desktopDir, 'resources/interactionPage'))
+copyDir(path.join(repoRoot, 'interactive'), path.join(desktopDir, 'resources/interactive'))
+copyDir(path.join(repoRoot, 'interactivePage'), path.join(desktopDir, 'resources/interactivePage'))
 
 const binDstDir = path.join(desktopDir, 'resources/bin')
 const binDst = path.join(binDstDir, binName)
@@ -105,4 +121,4 @@ else {
   console.error('[prepare-resources] Development-only bypass: node desktop/scripts/prepare-resources.mjs --allow-missing-cloudflared')
   process.exit(1)
 }
-console.log('[prepare-resources] audience + interactionPage staged')
+console.log('[prepare-resources] audience + interactionPage + interactive + interactivePage staged')

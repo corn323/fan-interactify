@@ -14,13 +14,17 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 | 主播端傳輸層 | `crates/fi-transport` |
 | 線上協定 | `crates/fi-protocol` |
 | 觀眾頁面 | `audience/` |
-| OBS 互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
+| OBS 螢光棒互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
+| 直播互動觀眾頁 | `interactive/`（第一階段，獨立於螢光棒） |
+| OBS 直播互動圖層 | `interactivePage/`（第一階段，獨立於螢光棒 OBS 頁） |
 
-深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)、[隱私政策](docs/privacy-policy.md)。
+深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[直播互動架構](docs/interaction-architecture.md)、[直播互動協定](docs/interaction-protocol.md)、[直播互動資安模型](docs/interaction-security.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)、[隱私政策](docs/privacy-policy.md)。
+
+**2.1.0 第一階段（開發中，工作區版本仍為 2.0.0）**：新增獨立於螢光棒的「直播互動」基礎架構（第四分頁「直播互動」、觀眾頁 `interactive/`、OBS 互動圖層 `interactivePage/`、Quick／VPS 連線與測試活動／反應／共同目標資料流）。七個最終模組（問答／猜歌、投票、預測、即時反應、文字雲／Q&A、抽獎、共同目標完整玩法）與 UGC 審核尚未開放，不宣稱 2.1.0 已完成。
 
 ## 主要功能
 
-- 三個分頁：首頁（版本與作者資訊）、設定（啟動服務、連線模式、QR Code 與網址、觀眾人數、OBS 說明）、螢光棒自訂（經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽）
+- 四個分頁：首頁（版本與作者資訊）、設定（啟動服務、連線模式、QR Code 與網址、觀眾人數、OBS 說明）、螢光棒自訂（經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽）、直播互動（第一階段：加入網址、測試活動、反應與共同目標、participantCount；七模組尚未開放）
 - 公開連線三種模式：Cloudflare Quick Tunnel（免設定、臨時網址）、VPS 中繼（雙節點故障轉移）、VPS P2P（WebRTC 直連，失敗自動改走 Relay）
 - QR Code（常駐設定頁與 OBS 內皆可掃）、原網址與短網址（建立失敗時仍可分享原網址）
 - 觀眾頁面支援方向感測器權限流程、斷線重連與跨節點故障轉移（含 Bootstrap 固定入口程式）
@@ -71,13 +75,14 @@ NSIS 安裝包未簽章，Windows SmartScreen 可能跳出警告；確認檔案�
 
 ```text
 觀眾手機 ──掃 QR──▶ Audience 頁面 ──WS──▶ ┌ Quick Tunnel：本機 3001（經 cloudflared 對外）
-                                          └ VPS 模式：Rust Relay（雙節點，觀眾依分片落點，故障轉移）
+                     interactive/ ──WS──▶ └ VPS 模式：Rust Relay（雙節點，觀眾依分片落點，故障轉移）
 直播主桌面程式（Tauri + Rust fi-core）
-  ├─ 3001 本機公開服務：觀眾頁、WS、顯示設定、應援物資產
-  ├─ 3002 本機控制服務：OBS 資料（/live）、/qr.svg、開發模擬器（僅 loopback）
+  ├─ 3001 本機公開服務：觀眾頁、WS、互動頁 /interactive/、/interaction/ws、顯示設定、應援物資產
+  ├─ 3002 本機控制服務：OBS 資料（/live）、/interaction/live（互動 snapshot，僅 loopback）、/qr.svg、開發模擬器（僅 loopback）
   ├─ TunnelManager：管理 cloudflared 子程序（Quick Tunnel）
-  └─ fi-transport：VPS Session/WS/display/asset 同步、故障轉移
-OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=sticks（或 ?layer=qr）
+  └─ fi-transport：VPS Session/WS/display/asset/互動 snapshot 同步、故障轉移
+OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=sticks（或 ?layer=qr，螢光棒）
+                  ▶ http://localhost:3001/interactivePage/（互動圖層，獨立）
 ```
 
 連線模式說明：
@@ -94,9 +99,11 @@ OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=
 |---|---|---|
 | 螢光棒 | `http://localhost:3001/interactionPage/?layer=sticks` | 1920×1080 |
 | QR Code | `http://localhost:3001/interactionPage/?layer=qr` | 360×360 |
+| 直播互動圖層（第一階段） | `http://localhost:3001/interactivePage/` | 1920×1080 |
 
-兩者可分別移動與縮放；QR Code 勿縮太小以維持可掃描性。不帶參數的
-`http://localhost:3001/interactionPage/` 為合併圖層（QR 在左上角）。
+前三者可分別移動與縮放；QR Code 勿縮太小以維持可掃描性。不帶參數的
+`http://localhost:3001/interactionPage/` 為螢光棒合併圖層（QR 在左上角）；
+`interactivePage/` 為獨立透明互動圖層，連 `127.0.0.1:3002/interaction/live`。
 
 ## 開發環境安裝
 
@@ -128,11 +135,10 @@ VS 環境提示：每個新 PowerShell 若 `cargo` 不在 PATH，先把
 | 網址 | 用途 |
 |---|---|
 | `http://127.0.0.1:1420` | Vite 前端開發伺服器（僅桌面介面預覽，無桌面功能） |
-| `http://127.0.0.1:3001` | 觀眾公開服務（桌面程式內啟動服務後生效） |
-| `http://127.0.0.1:3002` | 本機控制服務（OBS 資料、QR、`tools/simulator` 方向感測器模擬器） |
+| `http://127.0.0.1:3001` | 觀眾公開服務（桌面程式內啟動服務後生效；`interactionPage/` 螢光棒 OBS、`interactive/` 直播互動觀眾頁） |
+| `http://127.0.0.1:3002` | 本機控制服務（OBS 資料 `/live`、互動 snapshot `/interaction/live`、QR、`tools/simulator` 方向感測器模擬器） |
 
-正式打包前 `desktop/scripts/prepare-resources.mjs` 會從 `audience/` 與
-`interactionPage/` 產生並準備打包資源（`desktop/resources/`，不入庫），並嚴格驗證
+正式打包前 `desktop/scripts/prepare-resources.mjs` 會從 `audience/`、`interactionPage/`（經 `liveStickInteractionPage/`）、`interactive/` 與 `interactivePage/` 準備打包資源（`desktop/resources/`，不入庫），並嚴格驗證
 cloudflared 的 SHA256；缺少或不符即中止打包（Quick Tunnel 是核心模式，不允許
 缺檔出貨）。開發冒煙可加 `--allow-missing-cloudflared`。
 
@@ -183,7 +189,7 @@ npm run tauri build -- --bundles nsis
 ```
 
 打包前置（CI 已自動執行）：下載並驗證 cloudflared、由 `interactionPage/` 產生
-`liveStickInteractionPage/`、舞台化 audience/interaction 資源。附帶的
+`liveStickInteractionPage/`、舞台化 audience/interactionPage/interactive/interactivePage 資源。附帶的
 `desktop/scripts/verify-tunnel.mjs` 可單獨驗證 cloudflared Quick Tunnel 是否可達公開網址：
 `node desktop/scripts/verify-tunnel.mjs`。
 

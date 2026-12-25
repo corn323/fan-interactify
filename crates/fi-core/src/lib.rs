@@ -1,6 +1,7 @@
 ﻿pub mod app_service;
 pub mod assets;
 pub mod database;
+pub mod interaction;
 pub mod live_state;
 pub mod qr;
 pub mod servers;

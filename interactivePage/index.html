@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fan-Interactify・互動圖層</title>
+  <link rel="stylesheet" href="./obs.css">
+</head>
+
+<body>
+  <main class="obs-root">
+    <section class="obs-board" id="board" aria-labelledby="obs-title">
+      <header class="obs-top">
+        <div class="obs-brand">
+          <span class="obs-mark" aria-hidden="true"></span>
+          <span id="obs-title" class="obs-brand-name">直播互動</span>
+        </div>
+        <span class="obs-connection" id="connection" data-state="connecting">
+          <span class="obs-dot" aria-hidden="true"></span>
+          <span id="connection-text">連線中…</span>
+        </span>
+      </header>
+
+      <div class="obs-activity">
+        <div class="obs-activity-head">
+          <span class="obs-activity-kicker">目前活動</span>
+          <span class="obs-badge" id="activity-badge" data-status="none">無活動</span>
+        </div>
+        <p class="obs-activity-title" id="activity-title">等待直播主建立活動</p>
+        <p class="obs-activity-prompt" id="activity-prompt" hidden></p>
+        <p class="obs-activity-meta" id="activity-meta" hidden></p>
+      </div>
+
+      <div class="obs-reactions" aria-label="即時反應">
+        <div class="obs-reaction" data-reaction="heart">
+          <span class="obs-reaction-label">愛心</span>
+          <strong class="obs-reaction-count" id="count-heart">0</strong>
+        </div>
+        <div class="obs-reaction" data-reaction="clap">
+          <span class="obs-reaction-label">拍手</span>
+          <strong class="obs-reaction-count" id="count-clap">0</strong>
+        </div>
+        <div class="obs-reaction" data-reaction="fire">
+          <span class="obs-reaction-label">火焰</span>
+          <strong class="obs-reaction-count" id="count-fire">0</strong>
+        </div>
+        <div class="obs-reaction" data-reaction="laugh">
+          <span class="obs-reaction-label">笑聲</span>
+          <strong class="obs-reaction-count" id="count-laugh">0</strong>
+        </div>
+      </div>
+
+      <div class="obs-goal">
+        <div class="obs-goal-head">
+          <span class="obs-goal-label">共同目標</span>
+          <span class="obs-goal-value"><span id="goal-current">0</span> / <span id="goal-target">100</span></span>
+        </div>
+        <div
+          class="obs-goal-track" id="goal-track" role="progressbar" aria-label="共同目標進度"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+        >
+          <div class="obs-goal-fill" id="goal-fill"></div>
+        </div>
+      </div>
+
+      <div class="obs-leaderboard" id="leaderboard-block" hidden>
+        <div class="obs-leaderboard-head">
+          <span class="obs-goal-label">排行榜</span>
+          <span class="obs-participants"><span id="participant-count">0</span> 人參與</span>
+        </div>
+        <ol class="obs-leaderboard-list" id="leaderboard"></ol>
+      </div>
+    </section>
+  </main>
+  <script src="./obs.js"></script>
+</body>
+
+</html>

@@ -8,9 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use fi_protocol::{
-    AudienceEvent, DisplayPayload, ServerToClientMessage, ServerToHostMessage, SignalData,
-    AUDIENCE_EVENT_MAX_BYTES, AUDIENCE_MESSAGE_LIMIT, AUDIENCE_MESSAGE_WINDOW_MS, PROTOCOL_VERSION,
-    SIGNAL_MESSAGE_MAX_BYTES,
+    AudienceEvent, DisplayPayload, InteractionClientMessage, InteractionErrorCode,
+    InteractionHostMessage, InteractionSnapshot, ServerToClientMessage, ServerToHostMessage,
+    SignalData, AUDIENCE_EVENT_MAX_BYTES, AUDIENCE_MESSAGE_LIMIT, AUDIENCE_MESSAGE_WINDOW_MS,
+    INTERACTION_MESSAGE_LIMIT, INTERACTION_MESSAGE_MAX_BYTES, INTERACTION_MESSAGE_WINDOW_MS,
+    INTERACTION_PROTOCOL_VERSION, PROTOCOL_VERSION, SIGNAL_MESSAGE_MAX_BYTES,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -25,6 +27,34 @@ use crate::tokens;
 
 const CLIENT_CHANNEL_CAP: usize = 256;
 const HOST_CHANNEL_CAP: usize = 1024;
+const INTERACTION_HOST_BROADCAST_MAX_BYTES: usize = 64 * 1024;
+
+fn interaction_frame(message: InteractionHostMessage) -> String {
+    serde_json::to_string(&ServerToClientMessage::Interaction { message }).unwrap_or_default()
+}
+
+fn send_interaction_to_tx(tx: &mpsc::Sender<String>, message: InteractionHostMessage) {
+    let _ = tx.try_send(interaction_frame(message));
+}
+
+fn interaction_request_meta(v: &serde_json::Value) -> (String, Option<String>) {
+    let Some(message) = v.get("message") else {
+        return (String::new(), None);
+    };
+    if message.get("type").and_then(|x| x.as_str()) != Some("action") {
+        return (String::new(), None);
+    }
+    let request_id = message
+        .get("requestId")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let activity_id = message
+        .get("activityId")
+        .and_then(|x| x.as_str())
+        .map(str::to_string);
+    (request_id, activity_id)
+}
 
 /// Why a connection lease could not be acquired (both map to 503).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,6 +676,58 @@ async fn handle_host_text(
                 }
             }
         }
+        "interaction-broadcast" => {
+            if text.len() > INTERACTION_HOST_BROADCAST_MAX_BYTES {
+                return true;
+            }
+            let Some(snapshot) = v
+                .get("snapshot")
+                .cloned()
+                .and_then(|x| serde_json::from_value::<InteractionSnapshot>(x).ok())
+            else {
+                return true;
+            };
+            if snapshot.protocol_version != INTERACTION_PROTOCOL_VERSION {
+                return true;
+            }
+            let accepted = st
+                .store
+                .with_session(session_id, |s| {
+                    let accept = match &s.interaction_snapshot {
+                        None => true,
+                        Some(current) => snapshot.revision > current.revision,
+                    };
+                    if accept {
+                        s.interaction_snapshot = Some(snapshot.clone());
+                        s.touch();
+                    }
+                    accept
+                })
+                .unwrap_or(false);
+            if accepted {
+                let frame = interaction_frame(InteractionHostMessage::Snapshot { snapshot });
+                broadcast_to_clients(st, session_id, &frame);
+            }
+        }
+        "interaction" => {
+            let Some(cid) = v
+                .get("clientId")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+            else {
+                return true;
+            };
+            let Some(message) = v
+                .get("message")
+                .cloned()
+                .and_then(|x| serde_json::from_value::<InteractionHostMessage>(x).ok())
+            else {
+                return true;
+            };
+            let frame = interaction_frame(message);
+            send_to_client(st, session_id, &cid, &frame);
+            let _ = st.store.with_session(session_id, |s| s.touch());
+        }
         _ => {}
     }
     true
@@ -753,6 +835,7 @@ async fn run_client_socket(
     let (tx, mut rx) = mpsc::channel::<String>(CLIENT_CHANNEL_CAP);
     let now = now_ms();
     let mut welcome = String::new();
+    let mut interaction_welcome = String::new();
     let mut accepted = false;
     let _ = st.store.with_session(&session_id, |s| {
         // Capacity is re-checked at insert time, atomically with the
@@ -779,6 +862,8 @@ async fn run_client_socket(
                 last_seq,
                 window_start: now,
                 window_count: 0,
+                interaction_window_start: now,
+                interaction_window_count: 0,
                 tx: tx.clone(),
             },
         );
@@ -799,6 +884,14 @@ async fn run_client_socket(
             session_epoch: Some(s.epoch),
         })
         .unwrap_or_default();
+        interaction_welcome = interaction_frame(InteractionHostMessage::Welcome {
+            participant_id: client_id.clone(),
+            protocol_version: INTERACTION_PROTOCOL_VERSION,
+            snapshot: s
+                .interaction_snapshot
+                .clone()
+                .unwrap_or_else(InteractionSnapshot::empty),
+        });
         accepted = true;
     });
     if !accepted {
@@ -822,6 +915,11 @@ async fn run_client_socket(
         armed: true,
     };
     let _ = socket.send(WsMessage::Text(welcome.into())).await;
+    if !interaction_welcome.is_empty() {
+        let _ = socket
+            .send(WsMessage::Text(interaction_welcome.into()))
+            .await;
+    }
     if let Some(host_tx) = st.store.host_of(&session_id) {
         if host_tx
             .try_send(
@@ -890,24 +988,150 @@ async fn handle_client_text(
     if !st.store.contains(session_id) {
         return false;
     }
-    // Per-client fixed-window rate check mirroring relay (hard close beyond 4x).
+    let parsed: Result<serde_json::Value, _> = serde_json::from_str(text);
+    let ty = parsed
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("type"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_interaction = ty == "interaction";
+    // Per-client fixed-window rate checks. Interaction actions carry their own
+    // independent budget so waving-stick traffic can never exhaust it and vice versa.
     let mut close = false;
     let mut over_soft = false;
     let _ = st.store.with_session(session_id, |s| {
         if let Some(c) = s.clients.get_mut(client_id) {
             let now = now_ms();
-            if now.saturating_sub(c.window_start) > AUDIENCE_MESSAGE_WINDOW_MS {
-                c.window_start = now;
-                c.window_count = 0;
-            }
-            c.window_count += 1;
-            if c.window_count > AUDIENCE_MESSAGE_LIMIT * 4 {
-                close = true;
-            } else if c.window_count > AUDIENCE_MESSAGE_LIMIT {
-                over_soft = true;
+            if is_interaction {
+                if now.saturating_sub(c.interaction_window_start) > INTERACTION_MESSAGE_WINDOW_MS {
+                    c.interaction_window_start = now;
+                    c.interaction_window_count = 0;
+                }
+                c.interaction_window_count += 1;
+                if c.interaction_window_count > INTERACTION_MESSAGE_LIMIT * 4 {
+                    close = true;
+                } else if c.interaction_window_count > INTERACTION_MESSAGE_LIMIT {
+                    over_soft = true;
+                }
+            } else {
+                if now.saturating_sub(c.window_start) > AUDIENCE_MESSAGE_WINDOW_MS {
+                    c.window_start = now;
+                    c.window_count = 0;
+                }
+                c.window_count += 1;
+                if c.window_count > AUDIENCE_MESSAGE_LIMIT * 4 {
+                    close = true;
+                } else if c.window_count > AUDIENCE_MESSAGE_LIMIT {
+                    over_soft = true;
+                }
             }
         }
     });
+    if is_interaction {
+        let Ok(v) = parsed else {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id: String::new(),
+                    activity_id: None,
+                    code: InteractionErrorCode::InvalidMessage,
+                    message: "訊息格式不正確。".into(),
+                },
+            );
+            return true;
+        };
+        let (request_id, activity_id) = interaction_request_meta(&v);
+        if text.len() > INTERACTION_MESSAGE_MAX_BYTES {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::InvalidMessage,
+                    message: "訊息長度超過上限。".into(),
+                },
+            );
+            return false;
+        }
+        if close {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::RateLimited,
+                    message: "操作太頻繁，請稍後再試。".into(),
+                },
+            );
+            return false;
+        }
+        if over_soft {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::RateLimited,
+                    message: "操作太頻繁，請稍後再試。".into(),
+                },
+            );
+            return true;
+        }
+        let Some(message) = v
+            .get("message")
+            .cloned()
+            .and_then(|x| serde_json::from_value::<InteractionClientMessage>(x).ok())
+        else {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::InvalidMessage,
+                    message: "互動訊息格式不正確。".into(),
+                },
+            );
+            return true;
+        };
+        match st.store.host_of(session_id) {
+            Some(host_tx) => {
+                let frame = serde_json::to_string(&ServerToHostMessage::Interaction {
+                    client_id: client_id.to_string(),
+                    message,
+                })
+                .unwrap_or_default();
+                if host_tx.try_send(frame).is_err() {
+                    st.dropped_frames
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    send_interaction_to_tx(
+                        self_tx,
+                        InteractionHostMessage::Rejected {
+                            request_id,
+                            activity_id,
+                            code: InteractionErrorCode::HostOffline,
+                            message: "直播主持人目前離線。".into(),
+                        },
+                    );
+                } else {
+                    let _ = st.store.with_session(session_id, |s| s.touch());
+                }
+            }
+            None => {
+                send_interaction_to_tx(
+                    self_tx,
+                    InteractionHostMessage::Rejected {
+                        request_id,
+                        activity_id,
+                        code: InteractionErrorCode::HostOffline,
+                        message: "直播主持人目前離線。".into(),
+                    },
+                );
+            }
+        }
+        return true;
+    }
     if close {
         let _ = self_tx.try_send(
             serde_json::to_string(&ServerToClientMessage::Error {
@@ -919,12 +1143,10 @@ async fn handle_client_text(
         return false;
     }
     let _ = over_soft;
-    let v: serde_json::Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => return true,
+    let Ok(v) = parsed else {
+        return true;
     };
-    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-    match ty {
+    match ty.as_str() {
         "signal" => {
             let data: SignalData = match serde_json::from_value(
                 v.get("data").cloned().unwrap_or(serde_json::Value::Null),
@@ -1232,6 +1454,7 @@ mod tests {
             single_node: true,
             clients: HashMap::new(),
             latest_motion: HashMap::new(),
+            interaction_snapshot: None,
         }
     }
 
@@ -1251,6 +1474,8 @@ mod tests {
             last_seq: -1,
             window_start: 1,
             window_count: 0,
+            interaction_window_start: 1,
+            interaction_window_count: 0,
             tx,
         }
     }

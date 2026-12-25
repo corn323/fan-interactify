@@ -5,8 +5,9 @@
   import Home from './pages/Home.svelte'
   import Settings from './pages/Settings.svelte'
   import WavingItems from './pages/WavingItems.svelte'
+  import Interaction from './pages/Interaction.svelte'
 
-  type Route = 'home' | 'settings' | 'waving-items'
+  type Route = 'home' | 'settings' | 'waving-items' | 'interaction'
 
   function routeFromHash(hash: string): Route {
     const h = hash.replace(/^#\/?/, '').split(/[?#]/)[0] ?? ''
@@ -15,6 +16,9 @@
     }
     if (h === 'waving-items' || h === 'preferences') {
       return 'waving-items'
+    }
+    if (h === 'interaction' || h === 'live-interaction') {
+      return 'interaction'
     }
     return 'home'
   }
@@ -76,6 +80,8 @@
       <Home {navigate} />
     {:else if route === 'settings'}
       <Settings />
+    {:else if route === 'interaction'}
+      <Interaction {navigate} />
     {:else}
       <WavingItems />
     {/if}

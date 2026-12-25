@@ -7,6 +7,7 @@ pub struct RelayConfig {
     pub host: String,
     pub port: u16,
     pub audience_dir: PathBuf,
+    pub interactive_dir: PathBuf,
     pub host_key: String,
     pub public_base_url: Option<String>,
     pub allowed_origins: Vec<String>,
@@ -99,6 +100,9 @@ impl RelayConfig {
         let audience_dir = std::env::var("RELAY_AUDIENCE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("audience"));
+        let interactive_dir = std::env::var("RELAY_INTERACTIVE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("interactive"));
         let public_base_url = std::env::var("RELAY_PUBLIC_URL")
             .ok()
             .map(|s| s.trim_end_matches('/').to_string())
@@ -133,6 +137,7 @@ impl RelayConfig {
             host: std::env::var("RELAY_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
             port: num("RELAY_PORT", 8787, 1, 65_535) as u16,
             audience_dir,
+            interactive_dir,
             host_key: std::env::var("RELAY_HOST_KEY")
                 .unwrap_or_default()
                 .trim()

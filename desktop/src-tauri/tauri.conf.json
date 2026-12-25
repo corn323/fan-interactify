@@ -39,6 +39,8 @@
     "resources": {
       "../resources/public": "public",
       "../resources/interactionPage": "interactionPage",
+      "../resources/interactive": "interactive",
+      "../resources/interactivePage": "interactivePage",
       "../resources/bin": "bin"
     },
     "windows": {

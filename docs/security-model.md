@@ -23,6 +23,7 @@
 - 附帶執行檔：cloudflared 版本釘選 2026.12.0（`desktop/scripts/download-cloudflared.mjs`），`desktop/scripts/prepare-resources.mjs` 建置期再次驗證 SHA256，不符即中止建置。
 - Secrets：internal/credential secret 僅由 env 注入，不入 repo、不寫日誌；錯誤訊息不回顯 token。
 - 依賴：`cargo audit` 已納入 CI（advisory DB）；Lockfile 隨 repo 提交（Cargo.lock）。
+- 直播互動（2.1.0 第一階段）：`InteractionManager`／`interaction-broadcast` 與螢光棒 `AudienceEvent`／`LiveState` 完全隔離；4096 bytes/幀、5s 12 則 soft 限流（>4× 關線）、5000 參與者、4096 去重上限、CSP `script-src 'self'`、OBS `/interaction/live` 僅 loopback 唯讀；`test.note` 不持久化／不廣播，文字 UGC 與 Store 11.12 合規待完整模組（見 [`interaction-security.md`](interaction-security.md)）。
 
 ## P2P 風險（不得宣稱無風險）
 
@@ -41,3 +42,7 @@ Internal 路由本身不依賴公網 WAF：部署時應以防火牆限制來源�
 - 兩節點無法可靠區分對方故障 vs 網路分割（無多數決）；display 採 primary-only、motion shard-local、epoch fencing，分割期可能延遲而非雙主寫入（見 architecture.md）。
 - 體積型 DDoS、慢速連線耗盡、NAT 後大量同 IP 的公平性，需機房/上游層防護；本機僅能限流與隔離。
 - 免費 TURN/中繼與第三方一致性服務（etcd 3 節點、Cloudflare Durable Objects）需額外主機或帳號流量，本次未列為必要依賴。
+
+## 直播互動（2.1.0 第一階段）
+
+控制項、UGC 誠實邊界與殘餘風險（兩節點互動 snapshot 不跨節點同步、Relay `/interactive*` 尚未補 CSP header、Store 11.12 待辦）見 [`interaction-security.md`](interaction-security.md)。

@@ -2,7 +2,7 @@
   import { store } from '../lib/store.svelte'
 
   interface Props {
-    navigate: (route: 'home' | 'settings' | 'waving-items') => void
+    navigate: (route: 'home' | 'settings' | 'waving-items' | 'interaction') => void
   }
   let { navigate }: Props = $props()
 

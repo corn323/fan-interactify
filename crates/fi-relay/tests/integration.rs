@@ -54,6 +54,10 @@ fn spawn_node_secrets(
             "RELAY_AUDIENCE_DIR",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../audience"),
         )
+        .env(
+            "RELAY_INTERACTIVE_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../interactive"),
+        )
         .env("RUST_LOG", "warn")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -263,6 +267,9 @@ async fn two_node_sharded_session() {
         .await
         .expect("display json");
     assert_eq!(disp["display"]["version"], 2);
+    let interaction_welcome = next_json(&mut client, 5).await;
+    assert_eq!(interaction_welcome["type"], "interaction");
+    assert_eq!(interaction_welcome["message"]["type"], "welcome");
     let got = next_json(&mut client, 5).await;
     assert_eq!(got["type"], "display");
     assert_eq!(got["display"]["color"], "#ff0000");
@@ -664,4 +671,252 @@ async fn ws_upgrade_allows_peer_origin_rejects_unknown_origin() {
     // Arbitrary website origin: still forbidden before credential checks.
     let evil_status = raw_handshake_status(18812, &path, "https://evil.example").await;
     assert_eq!(evil_status, 403, "unknown origin must be rejected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_node_interaction_broadcast_reconnect_and_errors() {
+    let _n2 = spawn_node(
+        18821,
+        "node-interact-2",
+        "http://127.0.0.1:18822",
+        "http://127.0.0.1:18821",
+    );
+    let _n1 = spawn_node(
+        18822,
+        "node-interact-1",
+        "http://127.0.0.1:18821",
+        "http://127.0.0.1:18822",
+    );
+    wait_health(18822).await;
+    wait_health(18821).await;
+    let http = reqwest::Client::new();
+
+    // Relay serves the live-interaction page and its JS asset.
+    let page = http
+        .get("http://127.0.0.1:18821/interactive/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    assert!(page.text().await.unwrap().contains("interactive.js"));
+    let js = http
+        .get("http://127.0.0.1:18821/interactive/interactive.js")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(js.status(), reqwest::StatusCode::OK);
+    assert!(js.text().await.unwrap().contains("/interaction/ws"));
+
+    let created = create_session(&http, 18822, "interaction-live-1").await;
+    let session_id = created["session"]["id"].as_str().unwrap().to_string();
+    let host_token = created["hostToken"].as_str().unwrap().to_string();
+    let join_token = join_token_of(created["joinUrl"].as_str().unwrap());
+
+    // Host attaches to node 18821; all client traffic in this test uses that shard.
+    let (mut host, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18821/signal?v=1&role=host&session={session_id}&token={host_token}&epoch=1"
+    ))
+    .await
+    .expect("host ws");
+    assert_eq!(next_json(&mut host, 5).await["type"], "welcome");
+
+    let conn: serde_json::Value = connect(&http, 18821, &session_id, &join_token, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cid = conn["clientId"].as_str().unwrap().to_string();
+    let cred = conn["credential"].as_str().unwrap().to_string();
+    let client_url = format!(
+        "ws://127.0.0.1:18821/signal?v=1&role=client&session={session_id}&cid={cid}&credential={cred}"
+    );
+    let (mut client, _) = tokio_tungstenite::connect_async(&client_url)
+        .await
+        .expect("client ws");
+    assert_eq!(next_json(&mut client, 5).await["type"], "welcome");
+    let first_interaction = next_json(&mut client, 5).await;
+    assert_eq!(first_interaction["type"], "interaction");
+    assert_eq!(first_interaction["message"]["type"], "welcome");
+    assert_eq!(first_interaction["message"]["snapshot"]["revision"], 0);
+
+    let snapshot = |rev: u64, heart: u64| {
+        serde_json::json!({
+            "type": "interaction-broadcast",
+            "snapshot": {
+                "protocolVersion": 1,
+                "revision": rev,
+                "updatedAt": 1000 + rev,
+                "reactions": {"heart": heart, "clap": 0, "fire": 0, "laugh": 0},
+                "goal": {"current": 0, "target": 100},
+                "participantCount": 1
+            }
+        })
+    };
+    host.send(Message::Text(snapshot(1, 2).to_string().into()))
+        .await
+        .unwrap();
+    let accepted = next_json(&mut client, 5).await;
+    assert_eq!(accepted["type"], "interaction");
+    assert_eq!(accepted["message"]["type"], "snapshot");
+    assert_eq!(accepted["message"]["snapshot"]["revision"], 1);
+    assert_eq!(accepted["message"]["snapshot"]["reactions"]["heart"], 2);
+
+    // Same/stale revision must not replace the cached snapshot or rebroadcast.
+    host.send(Message::Text(snapshot(1, 99).to_string().into()))
+        .await
+        .unwrap();
+    let stale = tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            match client.next().await {
+                Some(Ok(Message::Text(t))) => return t.to_string(),
+                Some(Ok(_)) => continue,
+                _ => return String::new(),
+            }
+        }
+    })
+    .await;
+    assert!(stale.is_err(), "stale revision must not be rebroadcast");
+
+    host.send(Message::Text(snapshot(2, 3).to_string().into()))
+        .await
+        .unwrap();
+    let newer = next_json(&mut client, 5).await;
+    assert_eq!(newer["message"]["snapshot"]["revision"], 2);
+    assert_eq!(newer["message"]["snapshot"]["reactions"]["heart"], 3);
+
+    // Reconnect with the same clientId receives the cached latest snapshot.
+    let _ = client.close(None).await;
+    let (mut client, _) = tokio_tungstenite::connect_async(&client_url)
+        .await
+        .expect("reconnected client ws");
+    assert_eq!(next_json(&mut client, 5).await["type"], "welcome");
+    let resumed = next_json(&mut client, 5).await;
+    assert_eq!(resumed["message"]["type"], "welcome");
+    assert_eq!(resumed["message"]["protocolVersion"], 1);
+    assert_eq!(resumed["message"]["snapshot"]["revision"], 2);
+    assert_eq!(resumed["message"]["snapshot"]["reactions"]["heart"], 3);
+
+    // Client action is forwarded to the host with its clientId.
+    client
+        .send(Message::Text(
+            serde_json::json!({
+                "type":"interaction",
+                "message":{
+                    "type":"action",
+                    "activityId":"global",
+                    "requestId":"req-relay-1",
+                    "action":{"kind":"reaction","reaction":"heart"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut forwarded = serde_json::Value::Null;
+    for _ in 0..10 {
+        let frame = next_json(&mut host, 5).await;
+        if frame["type"] == "interaction" {
+            forwarded = frame;
+            break;
+        }
+    }
+    assert_eq!(forwarded["type"], "interaction");
+    assert_eq!(forwarded["clientId"], cid.as_str());
+    assert_eq!(forwarded["message"]["type"], "action");
+    assert_eq!(forwarded["message"]["requestId"], "req-relay-1");
+
+    // Targeted host -> client rejection reaches only that client.
+    host.send(Message::Text(
+        serde_json::json!({
+            "type":"interaction",
+            "clientId": cid.as_str(),
+            "message":{
+                "type":"rejected",
+                "requestId":"req-relay-1",
+                "activityId":"global",
+                "code":"rate_limited",
+                "message":"slow down"
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let targeted = next_json(&mut client, 5).await;
+    assert_eq!(targeted["type"], "interaction");
+    assert_eq!(targeted["message"]["type"], "rejected");
+    assert_eq!(targeted["message"]["requestId"], "req-relay-1");
+
+    // Interaction budget is independent: 13th message in the window is soft-limited.
+    for _ in 0..12 {
+        client
+            .send(Message::Text(
+                serde_json::json!({"type":"interaction","message":{"type":"join"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+    }
+    let limited = loop {
+        let frame = next_json(&mut client, 5).await;
+        if frame["message"]["type"] == "rejected" {
+            break frame;
+        }
+    };
+    assert_eq!(limited["message"]["code"], "rate_limited");
+
+    // With the host disconnected, a fresh client gets host_offline.
+    let conn2: serde_json::Value = connect(&http, 18821, &session_id, &join_token, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cid2 = conn2["clientId"].as_str().unwrap().to_string();
+    let cred2 = conn2["credential"].as_str().unwrap().to_string();
+    let (mut client2, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18821/signal?v=1&role=client&session={session_id}&cid={cid2}&credential={cred2}"
+    ))
+    .await
+    .expect("client2 ws");
+    assert_eq!(next_json(&mut client2, 5).await["type"], "welcome");
+    assert_eq!(
+        next_json(&mut client2, 5).await["message"]["type"],
+        "welcome"
+    );
+
+    let _ = host.close(None).await;
+    let offline = loop {
+        let frame = next_json(&mut client2, 5).await;
+        if frame["type"] == "host-status" && frame["online"] == false {
+            break frame;
+        }
+    };
+    assert_eq!(offline["type"], "host-status");
+
+    client2
+        .send(Message::Text(
+            serde_json::json!({
+                "type":"interaction",
+                "message":{
+                    "type":"action",
+                    "activityId":"global",
+                    "requestId":"req-offline",
+                    "action":{"kind":"reaction","reaction":"heart"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let host_offline = loop {
+        let frame = next_json(&mut client2, 5).await;
+        if frame["type"] == "interaction" && frame["message"]["type"] == "rejected" {
+            break frame;
+        }
+    };
+    assert_eq!(host_offline["message"]["code"], "host_offline");
 }

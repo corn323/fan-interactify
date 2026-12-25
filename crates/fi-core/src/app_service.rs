@@ -1,6 +1,10 @@
 //! App orchestration: service lifecycle, settings, tunnel and transport wiring.
 //! The Tauri shell calls these methods; events fan out to state subscribers.
-use fi_protocol::{AppSettings, ConnectionMode, LiveSnapshot, TransportState, VpsLinkStatus};
+use fi_protocol::{
+    AppSettings, ConnectionMode, InteractionActivityInput, InteractionActivityView,
+    InteractionClientMessage, InteractionErrorCode, InteractionHostMessage, InteractionSnapshot,
+    LiveSnapshot, TransportState, VpsLinkStatus,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +29,9 @@ const TTL_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 
 use crate::assets::WavingItemStore;
 use crate::database::AppDatabase;
+use crate::interaction::{InteractionError, InteractionManager};
 use crate::live_state::LiveState;
-use crate::servers::{ServerCtx, LOCAL_PORT, PUBLIC_PORT};
+use crate::servers::{build_quick_interaction_join_url, ServerCtx, LOCAL_PORT, PUBLIC_PORT};
 use crate::session_token::SessionToken;
 use crate::settings::{SettingsPatch, SettingsStore};
 use crate::short_url::{ShortUrlManager, ShortUrlState};
@@ -83,6 +88,7 @@ pub struct AppRuntimeState {
     pub short_url: ShortUrlState,
     pub device_count: usize,
     pub relay_available: bool,
+    pub interaction_join_url: Option<String>,
     pub updated_at: u64,
 }
 
@@ -98,6 +104,8 @@ pub struct AppPaths {
     pub user_data_dir: PathBuf,
     pub audience_dir: PathBuf,
     pub interaction_dir: PathBuf,
+    pub interactive_dir: PathBuf,
+    pub interactive_page_dir: PathBuf,
     pub simulator_dir: PathBuf,
     pub classic_dir: PathBuf,
     pub cloudflared_binary: String,
@@ -116,6 +124,7 @@ pub struct AppService {
     settings: Arc<SettingsStore>,
     waving: Arc<WavingItemStore>,
     live: LiveState,
+    interaction: Arc<InteractionManager>,
     token: Arc<SessionToken>,
     db: Arc<AppDatabase>,
     short_url: Arc<ShortUrlManager>,
@@ -215,14 +224,19 @@ impl AppService {
             },
         ));
         let live = LiveState::default();
+        let interaction = Arc::new(InteractionManager::new());
         let token = Arc::new(SessionToken::new());
         let ctx = ServerCtx {
             live: live.clone(),
             waving: waving.clone(),
             token: token.clone(),
+            interaction: interaction.clone(),
             public_url: Arc::new(Mutex::new(None)),
+            interaction_url: Arc::new(Mutex::new(None)),
             audience_dir: paths.audience_dir.clone(),
             interaction_dir: paths.interaction_dir.clone(),
+            interactive_dir: paths.interactive_dir.clone(),
+            interactive_page_dir: paths.interactive_page_dir.clone(),
             simulator_dir: paths.simulator_dir.clone(),
             dev_mode: paths.dev_mode,
             last_snapshot: Arc::new(Mutex::new(live.snapshot())),
@@ -241,6 +255,7 @@ impl AppService {
             settings,
             waving,
             live,
+            interaction,
             token,
             db,
             short_url: Arc::new(ShortUrlManager::new()),
@@ -281,6 +296,7 @@ impl AppService {
             short_url: self.short_url.get_state(),
             device_count: self.live.count(),
             relay_available: self.relay_available(),
+            interaction_join_url: self.ctx.interaction_join_url(),
             updated_at: now_ms(),
         }
     }
@@ -293,6 +309,80 @@ impl AppService {
 
     pub fn subscribe_live(&self) -> mpsc::Receiver<LiveSnapshot> {
         self.live.subscribe()
+    }
+
+    pub fn subscribe_interaction(&self) -> tokio::sync::broadcast::Receiver<InteractionSnapshot> {
+        self.interaction.subscribe()
+    }
+
+    pub fn interaction_snapshot(&self) -> InteractionSnapshot {
+        self.interaction.snapshot()
+    }
+
+    pub fn interaction_join_url(&self) -> Option<String> {
+        self.ctx.interaction_join_url()
+    }
+
+    fn require_interaction_service(&self) -> Result<(), InteractionError> {
+        if self.service.lock().unwrap().status == "running" {
+            Ok(())
+        } else {
+            Err(InteractionError {
+                code: InteractionErrorCode::Internal,
+                message: "請先啟動直播服務，再操作直播互動。".into(),
+                activity_id: None,
+            })
+        }
+    }
+
+    pub fn interaction_create_activity(
+        &self,
+        input: InteractionActivityInput,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.create_activity(input)?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "建立活動後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_start_activity(
+        &self,
+        activity_id: Option<&str>,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.start_activity(activity_id)?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "開始活動後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_update_activity(
+        &self,
+        title: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.update_activity(title, prompt)?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "更新活動後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_end_activity(&self) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.end_activity()?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "結束活動後找不到活動資料。".into(),
+            activity_id: None,
+        })
     }
 
     fn emit_state(&self) {
@@ -429,6 +519,11 @@ impl AppService {
         }
     }
 
+    fn set_interaction_url(&self, url: Option<String>) {
+        let mut guard = self.ctx.interaction_url.lock().unwrap();
+        *guard = url;
+    }
+
     pub fn handle_tunnel_update(&self, u: TunnelUpdate) {
         if u.mode != *self.active_mode.lock().unwrap() {
             return;
@@ -447,6 +542,11 @@ impl AppService {
                     self.short_url.invalidate();
                 }
                 self.set_public_url(Some(url.clone()));
+                let interaction_url = self
+                    .token
+                    .current()
+                    .and_then(|t| build_quick_interaction_join_url(url, &t));
+                self.set_interaction_url(interaction_url);
             }
         } else {
             // starting/reconnecting/error/disabled: the tunnel is not
@@ -455,6 +555,7 @@ impl AppService {
             // from it). Short URLs die with their target.
             self.short_url.invalidate();
             self.set_public_url(None);
+            self.set_interaction_url(None);
         }
         self.emit_state();
     }
@@ -481,8 +582,10 @@ impl AppService {
             svc.started_at = None;
         }
         self.token.rotate();
+        self.interaction.reset_session();
         self.short_url.invalidate();
         *self.ctx.public_url.lock().unwrap() = None;
+        self.set_interaction_url(None);
         *self.qr_cache.lock().unwrap() = None;
         self.emit_state();
 
@@ -776,6 +879,7 @@ impl AppService {
         *self.transport.lock().unwrap() = TransportState::default();
         self.short_url.invalidate();
         *self.ctx.public_url.lock().unwrap() = None;
+        self.set_interaction_url(None);
         self.live.clear();
         self.stop_server_tasks().await;
         self.token.invalidate();
@@ -819,6 +923,8 @@ impl AppService {
         if mode == ConnectionMode::Quick {
             self.short_url.invalidate();
             *self.ctx.public_url.lock().unwrap() = None;
+            self.set_interaction_url(None);
+            self.interaction.reset_session();
             {
                 let mut ts = self.tunnel_state.lock().unwrap();
                 ts.status = "starting".into();
@@ -970,6 +1076,7 @@ impl AppService {
         match mode {
             ConnectionMode::Quick => {
                 self.tunnel.stop().await;
+                self.set_interaction_url(None);
             }
             _ => {
                 let taken_handle = self.vps_handle.lock().unwrap().take();
@@ -980,9 +1087,11 @@ impl AppService {
                 }
                 self.stop_transport_pump().await;
                 *self.ctx.public_url.lock().unwrap() = None;
+                self.set_interaction_url(None);
                 *self.transport.lock().unwrap() = TransportState::default();
             }
         }
+        self.interaction.reset_session();
         self.emit_state();
     }
 
@@ -1060,6 +1169,8 @@ impl AppService {
         *self.transport.lock().unwrap() = TransportState::default();
         self.short_url.invalidate();
         *self.ctx.public_url.lock().unwrap() = None;
+        self.set_interaction_url(None);
+        self.interaction.reset_session();
         self.live.clear();
         self.token.invalidate();
         *self.qr_cache.lock().unwrap() = None;
@@ -1078,14 +1189,33 @@ impl AppService {
         }
         let this = self.clone();
         let pump = tokio::spawn(async move {
+            let mut interaction_rx = this.interaction.subscribe();
+            this.push_interaction_snapshot(&this.interaction.snapshot());
             loop {
                 let rx_opt = {
                     let mut guard = this.transport_rx.lock().unwrap();
                     guard.take()
                 };
                 let Some(mut rx) = rx_opt else { return };
-                while let Some(ev) = rx.recv().await {
-                    this.handle_host_event(ev).await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        ev = rx.recv() => {
+                            match ev {
+                                Some(ev) => this.handle_host_event(ev).await,
+                                None => break,
+                            }
+                        }
+                        upd = interaction_rx.recv() => {
+                            match upd {
+                                Ok(snapshot) => this.push_interaction_snapshot(&snapshot),
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    this.push_interaction_snapshot(&this.interaction.snapshot());
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
+                            }
+                        }
+                    }
                 }
                 // Receiver consumed (stop) or replaced; loop to pick new one
                 // only if transport still active.
@@ -1096,6 +1226,34 @@ impl AppService {
             }
         });
         *self.transport_pump_task.lock().unwrap() = Some(pump);
+    }
+
+    fn push_interaction_snapshot(&self, snapshot: &InteractionSnapshot) {
+        let handle = self.vps_handle.lock().unwrap();
+        if let Some(h) = handle.as_ref() {
+            h.publish_interaction_snapshot(snapshot.clone());
+        }
+    }
+
+    fn send_interaction_rejection(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        activity_id: Option<&str>,
+        err: InteractionError,
+    ) {
+        let handle = self.vps_handle.lock().unwrap();
+        if let Some(h) = handle.as_ref() {
+            h.send_interaction_message(
+                client_id.to_string(),
+                InteractionHostMessage::Rejected {
+                    request_id: request_id.to_string(),
+                    activity_id: err.activity_id.or_else(|| activity_id.map(str::to_string)),
+                    code: err.code,
+                    message: err.message,
+                },
+            );
+        }
     }
 
     async fn handle_host_event(self: &Arc<Self>, ev: fi_transport::HostEvent) {
@@ -1128,6 +1286,10 @@ impl AppService {
                 }
                 self.emit_state();
             }
+            HostEvent::InteractionJoinUrl(url) => {
+                self.set_interaction_url(url);
+                self.emit_state();
+            }
             HostEvent::JoinToken(tok) => match tok {
                 Some(t) => self.token.adopt(&t),
                 None => self.token.invalidate(),
@@ -1140,7 +1302,26 @@ impl AppService {
             }
             HostEvent::ClientLeft { client_id } => {
                 self.live.remove(&client_id);
+                self.interaction.leave(&client_id);
                 self.emit_state();
+            }
+            HostEvent::Interaction { client_id, message } => {
+                let (request_id, activity_id) = match &message {
+                    InteractionClientMessage::Action {
+                        activity_id,
+                        request_id,
+                        ..
+                    } => (request_id.clone(), Some(activity_id.clone())),
+                    InteractionClientMessage::Join { .. } => (String::new(), None),
+                };
+                if let Err(err) = self.interaction.handle_message(&client_id, &message) {
+                    self.send_interaction_rejection(
+                        &client_id,
+                        &request_id,
+                        activity_id.as_deref(),
+                        err,
+                    );
+                }
             }
             HostEvent::Audience {
                 client_id, event, ..
@@ -1227,6 +1408,8 @@ mod tests {
                 user_data_dir: dir.clone(),
                 audience_dir: dir.clone(),
                 interaction_dir: dir.clone(),
+                interactive_dir: dir.clone(),
+                interactive_page_dir: dir.clone(),
                 simulator_dir: dir.clone(),
                 classic_dir: dir.clone(),
                 cloudflared_binary: "nonexistent-cloudflared".into(),

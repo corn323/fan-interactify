@@ -3,8 +3,8 @@
   import * as bridge from '../lib/bridge'
 
   interface Props {
-    route: 'home' | 'settings' | 'waving-items'
-    navigate: (route: 'home' | 'settings' | 'waving-items') => void
+    route: 'home' | 'settings' | 'waving-items' | 'interaction'
+    navigate: (route: 'home' | 'settings' | 'waving-items' | 'interaction') => void
   }
   let { route, navigate }: Props = $props()
 
@@ -12,6 +12,7 @@
     { path: 'home' as const, label: '首頁' },
     { path: 'settings' as const, label: '設定' },
     { path: 'waving-items' as const, label: '螢光棒自訂' },
+    { path: 'interaction' as const, label: '直播互動' },
   ] as const
 
   function minimize(): void {

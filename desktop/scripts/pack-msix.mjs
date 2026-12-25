@@ -43,7 +43,9 @@
 //   fan-interactify-desktop.exe   (explicit Executable; cloudflared.exe is
 //                                  a second exe, so no $targetnametoken$)
 //   public/                       audience pages
-//   interactionPage/              OBS interaction page
+//   interactionPage/              waving-stick OBS interaction page
+//   interactive/                  live-interaction audience page
+//   interactivePage/              live-interaction OBS layer
 //   bin/cloudflared.exe           pinned, SHA256-verified by staging
 //   Assets/                       MSIX tile/store logos
 //   Package.appxmanifest
@@ -303,6 +305,8 @@ function stageArch(arch) {
   fs.copyFileSync(exePathFor(arch), path.join(stagingDir, exeName))
   copyDir(path.join(desktopDir, 'resources', 'public'), path.join(stagingDir, 'public'))
   copyDir(path.join(desktopDir, 'resources', 'interactionPage'), path.join(stagingDir, 'interactionPage'))
+  copyDir(path.join(desktopDir, 'resources', 'interactive'), path.join(stagingDir, 'interactive'))
+  copyDir(path.join(desktopDir, 'resources', 'interactivePage'), path.join(stagingDir, 'interactivePage'))
   copyDir(path.join(desktopDir, 'resources', 'bin'), path.join(stagingDir, 'bin'))
   copyDir(path.join(msixDir, 'Assets'), path.join(stagingDir, 'Assets'))
   fs.writeFileSync(path.join(stagingDir, 'Package.appxmanifest'), stagedManifest(arch))
@@ -320,6 +324,8 @@ function stageArch(arch) {
     path.join('Assets', 'Wide310x150Logo.png'),
     path.join('public', 'index.html'),
     path.join('interactionPage', 'index.html'),
+    path.join('interactive', 'index.html'),
+    path.join('interactivePage', 'index.html'),
     path.join('bin', 'cloudflared.exe'),
   ]
   for (const rel of requiredStaged) {
@@ -343,6 +349,8 @@ const REQUIRED_ENTRIES = [
   'Assets/Wide310x150Logo.png',
   'public/index.html',
   'interactionPage/index.html',
+  'interactive/index.html',
+  'interactivePage/index.html',
   'bin/cloudflared.exe',
 ]
 
@@ -366,7 +374,7 @@ function verifyPackageEntries(pkgPath, label) {
     console.error(`[pack-msix] actual entries:\n${entries.join('\n')}`)
     process.exit(1)
   }
-  console.log(`[pack-msix] verified ${label}: ${entries.length} entries incl. exe, manifest, Assets, public/, interactionPage/, bin/cloudflared.exe, notices`)
+  console.log(`[pack-msix] verified ${label}: ${entries.length} entries incl. exe, manifest, Assets, public/, interactionPage/, interactive/, interactivePage/, bin/cloudflared.exe, notices`)
   return entries
 }
 

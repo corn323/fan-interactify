@@ -79,3 +79,8 @@ Header：`x-fi-node-id`、`x-fi-signature = hex(HMAC-SHA256(RELAY_INTERNAL_SECRE
 public `/ws?t=` welcome `{type:welcome,id,heartbeatMs}` + display 幀；
 local `/live` init `{type:init,url,snapshot,display,qrVersion}`、devices 幀、display 幀；
 `/api/state`、`/api/dev/session`、`/api/display-settings`、`/assets/waving-item`、`/qr.svg`、`/interactionPage[/?layer=]`。
+直播互動（獨立，additive）：public `/interaction/ws?t=` 與 `/interactive/`，local `/interaction/live` 與 `/interactivePage/`，VPS `/interactive/?s=&t=`；詳見 [`interaction-protocol.md`](interaction-protocol.md)。
+
+## 直播互動（2.1.0 第一階段，獨立於 v1）
+
+新增 `ClientToServerMessage::Interaction`、`ServerToClientMessage::Interaction`、`HostToServerMessage::{Interaction, InteractionBroadcast}`、`ServerToHostMessage::Interaction` 與獨立 `InteractionClientMessage`（`join`/`action`）、`InteractionHostMessage`（`welcome`/`snapshot`/`rejected`）、`InteractionSnapshot`（revision 單調）。不內容納 `AudienceEvent` 或 `DisplayPayload`，`PROTOCOL_VERSION = 1` 不變、互動 `INTERACTION_PROTOCOL_VERSION = 1`；單幀 4096 bytes、5 秒 12 則 soft 限流、獨立於螢光棒限流。第一階段僅 `test`/`reaction`/`goal` 可用，其餘 action 回 `unsupported_action`。完整 wire、錯誤碼與常數見 [`interaction-protocol.md`](interaction-protocol.md)。

@@ -200,6 +200,7 @@ pub async fn sync_session_handler(
         single_node: false,
         clients: HashMap::new(),
         latest_motion: HashMap::new(),
+        interaction_snapshot: None,
     };
     {
         let mut map = match st.store.sessions.write() {

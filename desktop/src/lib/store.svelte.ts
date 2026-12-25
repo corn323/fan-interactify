@@ -3,12 +3,19 @@ import type {
   AppSettings,
   AppVersionInfo,
   ConnectionMode,
+  InteractionActivityInput,
+  InteractionSnapshot,
   RendererWavingItemAsset,
   SettingsPatch,
   ShortUrlState,
   ThemeMode,
 } from './types'
-import { DEFAULT_WAVING_ITEM, IDLE_SHORT_URL, IDLE_TRANSPORT_STATE } from './types'
+import {
+  DEFAULT_INTERACTION_SNAPSHOT,
+  DEFAULT_WAVING_ITEM,
+  IDLE_SHORT_URL,
+  IDLE_TRANSPORT_STATE,
+} from './types'
 import * as bridge from './bridge'
 
 const THEME_STORAGE_KEY = 'fan-interactify-theme'
@@ -31,6 +38,7 @@ const defaultState: AppRuntimeState = {
   shortUrl: { ...IDLE_SHORT_URL },
   deviceCount: 0,
   relayAvailable: false,
+  interactionJoinUrl: null,
   updatedAt: Date.now(),
 }
 
@@ -45,6 +53,9 @@ class AppStore {
   settings = $state<AppSettings>(defaultSettings)
   version = $state<AppVersionInfo | null>(null)
   qrCode = $state<string | null>(null)
+  interaction = $state<InteractionSnapshot>(DEFAULT_INTERACTION_SNAPSHOT)
+  interactionBusy = $state(false)
+  interactionError = $state<string | null>(null)
   initialized = $state(false)
   busy = $state(false)
   actionError = $state<string | null>(null)
@@ -77,6 +88,9 @@ class AppStore {
   get relayAvailable(): boolean {
     return this.state.relayAvailable
   }
+  get interactionJoinUrl(): string | null {
+    return this.state.interactionJoinUrl
+  }
   get themeIsDark(): boolean {
     return resolveDark(this.settings.theme)
   }
@@ -107,6 +121,9 @@ class AppStore {
         bridge.onThemeChange(theme => {
           this.settings = { ...this.settings, theme }
           applyTheme(theme)
+        }),
+        bridge.onInteractionSnapshot(snapshot => {
+          this.interaction = snapshot
         }),
       ])
       bridge.onMaximizedChange(value => {
@@ -143,6 +160,66 @@ class AppStore {
     finally {
       this.initialized = true
     }
+    try {
+      const initialInteraction = await bridge.interactionGetState()
+      this.interaction = initialInteraction.snapshot
+      this.state = { ...this.state, interactionJoinUrl: initialInteraction.joinUrl }
+    }
+    catch {
+      // Browser preview or bridge not ready.
+    }
+  }
+
+  async refreshInteraction(): Promise<void> {
+    try {
+      const next = await bridge.interactionGetState()
+      this.interaction = next.snapshot
+      this.state = { ...this.state, interactionJoinUrl: next.joinUrl }
+    }
+    catch {
+      // Keep the last snapshot; reconnect/state events will refresh it.
+    }
+  }
+
+  async #runInteraction(action: () => Promise<unknown>): Promise<boolean> {
+    this.interactionBusy = true
+    this.interactionError = null
+    try {
+      await action()
+      await this.refreshInteraction()
+      return true
+    }
+    catch (error) {
+      this.interactionError = interactionErrorMessage(error, '互動操作失敗，請稍後再試')
+      return false
+    }
+    finally {
+      this.interactionBusy = false
+    }
+  }
+
+  async createInteractionActivity(input: InteractionActivityInput): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionCreateActivity(input)
+    })
+  }
+
+  async startInteractionActivity(activityId: string | null): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionStartActivity(activityId)
+    })
+  }
+
+  async updateInteractionActivity(title: string | null, prompt: string | null): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionUpdateActivity(title, prompt)
+    })
+  }
+
+  async endInteractionActivity(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionEndActivity()
+    })
   }
 
   applyState(next: AppRuntimeState): void {
@@ -388,6 +465,16 @@ function applyTheme(theme: ThemeMode): void {
 
 function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message && error.message !== 'unauthorized') {
+    return error.message
+  }
+  return fallback
+}
+
+function interactionErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'string' && error.trim()) {
+    return error
+  }
+  if (error instanceof Error && error.message) {
     return error.message
   }
   return fallback

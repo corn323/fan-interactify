@@ -20,6 +20,24 @@ pub const AUDIENCE_EVENT_MAX_BYTES: usize = 2_048;
 pub const SIGNAL_MESSAGE_MAX_BYTES: usize = 16_384;
 pub const HEARTBEAT_MS: u64 = 4_000;
 
+pub const INTERACTION_PROTOCOL_VERSION: u32 = 1;
+pub const INTERACTION_MESSAGE_MAX_BYTES: usize = 4_096;
+pub const INTERACTION_MESSAGE_WINDOW_MS: u64 = 5_000;
+pub const INTERACTION_MESSAGE_LIMIT: u32 = 12;
+pub const INTERACTION_ACTIVITY_ID_MAX_CHARS: usize = 64;
+pub const INTERACTION_REQUEST_ID_MAX_CHARS: usize = 64;
+pub const INTERACTION_TITLE_MAX_CHARS: usize = 80;
+pub const INTERACTION_PROMPT_MAX_CHARS: usize = 240;
+pub const INTERACTION_OPTION_ID_MAX_CHARS: usize = 32;
+pub const INTERACTION_OPTION_LABEL_MAX_CHARS: usize = 80;
+pub const INTERACTION_OPTIONS_MAX: usize = 12;
+pub const INTERACTION_NICKNAME_MAX_CHARS: usize = 24;
+pub const INTERACTION_TEXT_MAX_CHARS: usize = 120;
+pub const INTERACTION_GOAL_MAX_STEP: u32 = 5;
+pub const INTERACTION_GOAL_DEFAULT_TARGET: u64 = 100;
+pub const INTERACTION_PARTICIPANTS_MAX: usize = 5_000;
+pub const INTERACTION_DEDUPE_CAP: usize = 4_096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConnectionMode {
@@ -369,6 +387,7 @@ impl SignalData {
 pub enum ClientToServerMessage {
     Signal { data: SignalData },
     Relay { event: AudienceEvent },
+    Interaction { message: InteractionClientMessage },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -410,6 +429,9 @@ pub enum ServerToClientMessage {
         code: String,
         message: String,
     },
+    Interaction {
+        message: InteractionHostMessage,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -433,6 +455,13 @@ pub enum HostToServerMessage {
     },
     #[serde(rename = "relay-broadcast")]
     RelayBroadcast { event: RelayDisplayEvent },
+    Interaction {
+        #[serde(rename = "clientId")]
+        client_id: String,
+        message: InteractionHostMessage,
+    },
+    #[serde(rename = "interaction-broadcast")]
+    InteractionBroadcast { snapshot: InteractionSnapshot },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -484,6 +513,11 @@ pub enum ServerToHostMessage {
         code: String,
         message: String,
     },
+    Interaction {
+        #[serde(rename = "clientId")]
+        client_id: String,
+        message: InteractionClientMessage,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -494,6 +528,265 @@ pub struct RelayBatchItem {
     /// P2P peers are marked so host accounting matches v1 counts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub p2p: bool,
+}
+
+// ----- live interaction (independent from waving-stick v1 events) -----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InteractionActivityKind {
+    Quiz,
+    Vote,
+    Prediction,
+    WordCloud,
+    Qa,
+    Raffle,
+    Test,
+}
+
+impl InteractionActivityKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiz => "quiz",
+            Self::Vote => "vote",
+            Self::Prediction => "prediction",
+            Self::WordCloud => "word-cloud",
+            Self::Qa => "qa",
+            Self::Raffle => "raffle",
+            Self::Test => "test",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InteractionActivityStatus {
+    Draft,
+    Open,
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionActivityInput {
+    pub kind: InteractionActivityKind,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub options: Vec<InteractionOption>,
+    #[serde(default, rename = "allowChange")]
+    pub allow_change: bool,
+    #[serde(
+        default,
+        rename = "correctOptionId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correct_option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionTally {
+    #[serde(rename = "optionId")]
+    pub option_id: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionActivityView {
+    pub id: String,
+    pub kind: InteractionActivityKind,
+    pub status: InteractionActivityStatus,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub options: Vec<InteractionOption>,
+    #[serde(rename = "allowChange")]
+    pub allow_change: bool,
+    #[serde(rename = "createdAt")]
+    pub created_at: u64,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: u64,
+    #[serde(rename = "endedAt", default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    #[serde(rename = "testCount")]
+    pub test_count: u64,
+    #[serde(default)]
+    pub tallies: Vec<InteractionTally>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InteractionReactionCounts {
+    pub heart: u64,
+    pub clap: u64,
+    pub fire: u64,
+    pub laugh: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionGoal {
+    pub current: u64,
+    pub target: u64,
+}
+
+impl Default for InteractionGoal {
+    fn default() -> Self {
+        Self {
+            current: 0,
+            target: INTERACTION_GOAL_DEFAULT_TARGET,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionLeaderboardEntry {
+    #[serde(rename = "participantId")]
+    pub participant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    pub score: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionSnapshot {
+    #[serde(rename = "protocolVersion")]
+    pub protocol_version: u32,
+    pub revision: u64,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: u64,
+    #[serde(rename = "primaryActivity", default)]
+    pub primary_activity: Option<InteractionActivityView>,
+    #[serde(default)]
+    pub reactions: InteractionReactionCounts,
+    #[serde(default)]
+    pub goal: InteractionGoal,
+    #[serde(default)]
+    pub leaderboard: Vec<InteractionLeaderboardEntry>,
+    #[serde(rename = "participantCount", default)]
+    pub participant_count: usize,
+}
+
+impl Default for InteractionSnapshot {
+    fn default() -> Self {
+        Self {
+            protocol_version: INTERACTION_PROTOCOL_VERSION,
+            revision: 0,
+            updated_at: 0,
+            primary_activity: None,
+            reactions: InteractionReactionCounts::default(),
+            goal: InteractionGoal::default(),
+            leaderboard: Vec::new(),
+            participant_count: 0,
+        }
+    }
+}
+
+impl InteractionSnapshot {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InteractionReactionKind {
+    Heart,
+    Clap,
+    Fire,
+    Laugh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InteractionAction {
+    Test {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Reaction {
+        reaction: InteractionReactionKind,
+    },
+    Goal {
+        amount: u32,
+    },
+    Choice {
+        #[serde(rename = "optionId")]
+        option_id: String,
+    },
+    Text {
+        text: String,
+    },
+    RaffleEnter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum InteractionClientMessage {
+    Join {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nickname: Option<String>,
+    },
+    Action {
+        #[serde(rename = "activityId")]
+        activity_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
+        action: InteractionAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionErrorCode {
+    InvalidMessage,
+    InvalidInput,
+    NotJoined,
+    NoActiveActivity,
+    ActivityNotFound,
+    ActivityClosed,
+    ActivityExists,
+    AlreadySubmitted,
+    WrongAction,
+    OptionNotFound,
+    UnsupportedAction,
+    RateLimited,
+    HostOffline,
+    TooManyParticipants,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum InteractionHostMessage {
+    Welcome {
+        #[serde(rename = "participantId")]
+        participant_id: String,
+        #[serde(rename = "protocolVersion")]
+        protocol_version: u32,
+        snapshot: InteractionSnapshot,
+    },
+    Snapshot {
+        snapshot: InteractionSnapshot,
+    },
+    Rejected {
+        #[serde(rename = "requestId")]
+        request_id: String,
+        #[serde(
+            rename = "activityId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        activity_id: Option<String>,
+        code: InteractionErrorCode,
+        message: String,
+    },
 }
 
 // ----- transport/UI state (mirror types/connection.ts + types/ipc.ts) -----
@@ -786,5 +1079,125 @@ mod tests {
         let v2_offer = r#"{"kind":"offer","sdp":"v=0 new","negotiationId":"n2-1-ab12"}"#;
         let old_reads: OldSignalData = serde_json::from_str(v2_offer).unwrap();
         assert!(matches!(old_reads, OldSignalData::Offer { .. }));
+    }
+
+    #[test]
+    fn interaction_client_wire_shape_roundtrips() {
+        let heart = r#"{"type":"interaction","message":{"type":"action","activityId":"global","requestId":"r-1","action":{"kind":"reaction","reaction":"heart"}}}"#;
+        let parsed: ClientToServerMessage = serde_json::from_str(heart).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), heart);
+        assert!(matches!(parsed, ClientToServerMessage::Interaction { .. }));
+
+        let join = r#"{"type":"interaction","message":{"type":"join"}}"#;
+        let parsed: ClientToServerMessage = serde_json::from_str(join).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), join);
+
+        let named = r#"{"type":"interaction","message":{"type":"join","nickname":"小幫手"}}"#;
+        let parsed: ClientToServerMessage = serde_json::from_str(named).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), named);
+
+        for (wire, expected) in [
+            (r#"{"kind":"test"}"#, InteractionAction::Test { note: None }),
+            (
+                r#"{"kind":"test","note":"hi"}"#,
+                InteractionAction::Test {
+                    note: Some("hi".into()),
+                },
+            ),
+            (
+                r#"{"kind":"reaction","reaction":"clap"}"#,
+                InteractionAction::Reaction {
+                    reaction: InteractionReactionKind::Clap,
+                },
+            ),
+            (
+                r#"{"kind":"goal","amount":3}"#,
+                InteractionAction::Goal { amount: 3 },
+            ),
+            (
+                r#"{"kind":"choice","optionId":"a"}"#,
+                InteractionAction::Choice {
+                    option_id: "a".into(),
+                },
+            ),
+            (
+                r#"{"kind":"text","text":"hello"}"#,
+                InteractionAction::Text {
+                    text: "hello".into(),
+                },
+            ),
+            (r#"{"kind":"raffle_enter"}"#, InteractionAction::RaffleEnter),
+        ] {
+            let action: InteractionAction = serde_json::from_str(wire).unwrap();
+            assert_eq!(action, expected, "{wire}");
+            assert_eq!(serde_json::to_string(&action).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn interaction_host_wire_shape_and_snapshot_defaults() {
+        let snapshot_json = r#"{"type":"interaction","message":{"type":"snapshot","snapshot":{"protocolVersion":1,"revision":2,"updatedAt":123}}}"#;
+        let parsed: ServerToClientMessage = serde_json::from_str(snapshot_json).unwrap();
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToClientMessage>(&reserialized).unwrap(),
+            parsed
+        );
+        let ServerToClientMessage::Interaction {
+            message: InteractionHostMessage::Snapshot { snapshot },
+        } = parsed
+        else {
+            panic!("expected interaction snapshot");
+        };
+        assert_eq!(snapshot.protocol_version, INTERACTION_PROTOCOL_VERSION);
+        assert_eq!(snapshot.revision, 2);
+        assert!(snapshot.primary_activity.is_none());
+        assert_eq!(snapshot.reactions, InteractionReactionCounts::default());
+        assert_eq!(snapshot.goal.current, 0);
+        assert_eq!(snapshot.goal.target, INTERACTION_GOAL_DEFAULT_TARGET);
+        assert!(snapshot.leaderboard.is_empty());
+        assert_eq!(snapshot.participant_count, 0);
+
+        let broadcast = r#"{"type":"interaction-broadcast","snapshot":{"protocolVersion":1,"revision":2,"updatedAt":123,"reactions":{"heart":1,"clap":2,"fire":3,"laugh":4},"goal":{"current":5,"target":100},"leaderboard":[{"participantId":"p1","nickname":"A","score":7}],"participantCount":1}}"#;
+        let parsed: HostToServerMessage = serde_json::from_str(broadcast).unwrap();
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<HostToServerMessage>(&reserialized).unwrap(),
+            parsed
+        );
+
+        let welcome = r#"{"type":"interaction","message":{"type":"welcome","participantId":"p1","protocolVersion":1,"snapshot":{"protocolVersion":1,"revision":0,"updatedAt":0}}}"#;
+        let parsed: ServerToClientMessage = serde_json::from_str(welcome).unwrap();
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerToClientMessage>(&reserialized).unwrap(),
+            parsed
+        );
+
+        let rejected = r#"{"type":"interaction","message":{"type":"rejected","requestId":"r-1","code":"rate_limited","message":"slow down"}}"#;
+        let parsed: ServerToClientMessage = serde_json::from_str(rejected).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), rejected);
+
+        let targeted_host = serde_json::json!({
+            "type": "interaction",
+            "clientId": "c1",
+            "message": {
+                "type": "rejected",
+                "requestId": "r-1",
+                "activityId": "a",
+                "code": "rate_limited",
+                "message": "slow down"
+            }
+        });
+        let parsed: HostToServerMessage = serde_json::from_value(targeted_host.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), targeted_host);
+
+        let targeted_client = serde_json::json!({
+            "type": "interaction",
+            "clientId": "c1",
+            "message": {"type": "join", "nickname": "小幫手"}
+        });
+        let parsed: ServerToHostMessage = serde_json::from_value(targeted_client.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), targeted_client);
     }
 }

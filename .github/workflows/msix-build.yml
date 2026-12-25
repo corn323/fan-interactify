@@ -360,7 +360,7 @@ jobs:
           if (-not $pkg) { Write-Error "package not registered after Add-AppxPackage"; exit 1 }
           Write-Output "package: $($pkg.PackageFullName) version=$($pkg.Version)"
           Write-Output "install location: $($pkg.InstallLocation)"
-          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
+          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','interactive\index.html','interactivePage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $pkg.InstallLocation $rel))) {
               Write-Error "installed layout missing: $rel"
               exit 1
@@ -706,7 +706,7 @@ jobs:
           if (-not $pkg) { Write-Error "package not registered after Add-AppxPackage"; exit 1 }
           Write-Output "package: $($pkg.PackageFullName) version=$($pkg.Version)"
           Write-Output "install location: $($pkg.InstallLocation)"
-          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
+          foreach ($rel in @('fan-interactify-desktop.exe','bin\cloudflared.exe','public\index.html','interactionPage\index.html','interactive\index.html','interactivePage\index.html','Package.appxmanifest','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $pkg.InstallLocation $rel))) {
               Write-Error "installed layout missing: $rel"
               exit 1

@@ -66,6 +66,35 @@ async fn wait_until<F: Fn() -> bool>(what: &str, timeout: std::time::Duration, f
 
 /// Poll the local `/api/state` snapshot until it holds exactly
 /// `expected` devices (bounded, then panic with context).
+type TestWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn next_interaction_until(
+    stream: &mut TestWs,
+    mut pred: impl FnMut(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for interaction frame"
+        );
+        let msg = tokio::time::timeout(remaining, stream.next())
+            .await
+            .expect("timed out waiting for interaction frame")
+            .expect("interaction stream ended")
+            .expect("interaction stream error");
+        let Message::Text(text) = msg else {
+            continue;
+        };
+        let value: serde_json::Value = serde_json::from_str(&text).expect("interaction json");
+        if pred(&value) {
+            return value;
+        }
+    }
+}
+
 async fn wait_for_devices(http: &reqwest::Client, local_port: u16, expected: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
@@ -192,6 +221,8 @@ async fn local_servers_and_ws_flow() {
             user_data_dir: user_data.clone(),
             audience_dir: root.join("audience"),
             interaction_dir: root.join("interactionPage"),
+            interactive_dir: root.join("interactive"),
+            interactive_page_dir: root.join("interactivePage"),
             simulator_dir: root.join("tools/simulator"),
             classic_dir: root.join("audience"),
             cloudflared_binary: "nonexistent-cloudflared".into(),
@@ -272,6 +303,182 @@ async fn local_servers_and_ws_flow() {
         .await
         .unwrap();
     assert_eq!(aud.status(), reqwest::StatusCode::OK);
+
+    // Live-interaction static pages are served with script-src 'self' CSP.
+    for (path, marker) in [
+        ("/interactive/", "interactive.js"),
+        ("/interactive/interactive.js", "/interaction/ws"),
+        ("/interactivePage/", "obs.js"),
+        ("/interactivePage/obs.js", "/interaction/live"),
+    ] {
+        let url = format!("http://127.0.0.1:{public_port}{path}");
+        let r = http.get(&url).send().await.unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK, "{url}");
+        let csp = r
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            csp.contains("script-src 'self'") && !csp.contains("'unsafe-inline'; script-src"),
+            "{url} CSP: {csp}"
+        );
+        let body = r.text().await.unwrap();
+        assert!(body.contains(marker), "{url} missing {marker}");
+    }
+    let redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("http://127.0.0.1:{public_port}/interactive"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redirect.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+
+    // OBS interaction layer WS gets initial snapshot without a token.
+    let (mut obs_ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{local_port}/interaction/live"))
+            .await
+            .expect("obs interaction live ws");
+    let obs_init =
+        next_interaction_until(&mut obs_ws, |v| v["message"]["type"] == "snapshot").await;
+    assert_eq!(obs_init["type"], "interaction");
+    assert_eq!(obs_init["message"]["snapshot"]["revision"], 0);
+
+    // Interaction WS requires the session token.
+    let bad_interaction =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{public_port}/interaction/ws"))
+            .await;
+    assert!(
+        bad_interaction.is_err(),
+        "interaction ws without token must fail"
+    );
+
+    // Host creates + starts a Test activity through the service API.
+    let created = svc
+        .interaction_create_activity(fi_protocol::InteractionActivityInput {
+            kind: fi_protocol::InteractionActivityKind::Test,
+            title: "整合測試".into(),
+            prompt: Some("送出測試".into()),
+            options: Vec::new(),
+            allow_change: false,
+            correct_option_id: None,
+        })
+        .expect("create interaction activity");
+    assert_eq!(
+        created.status,
+        fi_protocol::InteractionActivityStatus::Draft
+    );
+    let started = svc
+        .interaction_start_activity(Some(&created.id))
+        .expect("start interaction activity");
+    assert_eq!(started.status, fi_protocol::InteractionActivityStatus::Open);
+
+    let (mut interaction_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{public_port}/interaction/ws?t={token}"
+    ))
+    .await
+    .expect("interaction ws");
+    let welcome =
+        next_interaction_until(&mut interaction_ws, |v| v["message"]["type"] == "welcome").await;
+    assert_eq!(welcome["type"], "interaction");
+    assert_eq!(welcome["message"]["protocolVersion"], 1);
+    assert!(!welcome["message"]["participantId"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+    assert_eq!(
+        welcome["message"]["snapshot"]["primaryActivity"]["id"],
+        created.id.as_str()
+    );
+    assert_eq!(
+        welcome["message"]["snapshot"]["primaryActivity"]["status"],
+        "open"
+    );
+
+    interaction_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {"type": "join", "nickname": "測試觀眾"}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let joined = next_interaction_until(&mut interaction_ws, |v| {
+        v["message"]["type"] == "snapshot" && v["message"]["snapshot"]["participantCount"] == 1
+    })
+    .await;
+    assert_eq!(joined["message"]["snapshot"]["participantCount"], 1);
+
+    interaction_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": created.id.as_str(),
+                    "requestId": "req-1",
+                    "action": {"kind": "test", "note": "hello"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let acted = next_interaction_until(&mut interaction_ws, |v| {
+        v["message"]["type"] == "snapshot"
+            && v["message"]["snapshot"]["primaryActivity"]["testCount"] == 1
+    })
+    .await;
+    assert_eq!(acted["message"]["snapshot"]["participantCount"], 1);
+    assert!(acted["message"]["snapshot"]["leaderboard"].is_array());
+    let obs_snap = next_interaction_until(&mut obs_ws, |v| {
+        v["message"]["type"] == "snapshot"
+            && v["message"]["snapshot"]["primaryActivity"]["testCount"] == 1
+    })
+    .await;
+    assert_eq!(obs_snap["message"]["snapshot"]["reactions"]["heart"], 0);
+
+    // Unsupported action is rejected with its requestId, not silently counted.
+    interaction_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": created.id.as_str(),
+                    "requestId": "req-choice",
+                    "action": {"kind": "choice", "optionId": "a"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = next_interaction_until(&mut interaction_ws, |v| {
+        v["message"]["type"] == "rejected" && v["message"]["requestId"] == "req-choice"
+    })
+    .await;
+    assert_eq!(rejected["message"]["code"], "unsupported_action");
+    assert_eq!(
+        svc.interaction_snapshot()
+            .primary_activity
+            .unwrap()
+            .test_count,
+        1
+    );
+    // Ending the activity leaves the snapshot ended.
+    let ended = svc.interaction_end_activity().expect("end activity");
+    assert_eq!(ended.status, fi_protocol::InteractionActivityStatus::Ended);
+    let _ = interaction_ws.close(None).await;
+    let _ = obs_ws.close(None).await;
 
     // Unauthorized WS rejected (no token).
     let bad = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{public_port}/ws")).await;
@@ -394,6 +601,8 @@ async fn lifecycle_races_settle_release_ports_and_kill_tunnel() {
             user_data_dir: user_data.clone(),
             audience_dir: root.join("audience"),
             interaction_dir: root.join("interactionPage"),
+            interactive_dir: root.join("interactive"),
+            interactive_page_dir: root.join("interactivePage"),
             simulator_dir: root.join("tools/simulator"),
             classic_dir: root.join("audience"),
             cloudflared_binary: env!("CARGO_BIN_EXE_fake_cloudflared").to_string(),
@@ -573,6 +782,8 @@ async fn start_racing_shutdown_settles_with_no_listeners() {
             user_data_dir: user_data.clone(),
             audience_dir: root.join("audience"),
             interaction_dir: root.join("interactionPage"),
+            interactive_dir: root.join("interactive"),
+            interactive_page_dir: root.join("interactivePage"),
             simulator_dir: root.join("tools/simulator"),
             classic_dir: root.join("audience"),
             cloudflared_binary: env!("CARGO_BIN_EXE_fake_cloudflared").to_string(),

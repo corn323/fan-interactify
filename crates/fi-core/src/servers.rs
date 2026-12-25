@@ -12,15 +12,20 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use fi_protocol::AudienceEvent;
+use fi_protocol::{
+    AudienceEvent, ClientToServerMessage, InteractionClientMessage, InteractionErrorCode,
+    InteractionHostMessage, InteractionSnapshot, ServerToClientMessage, INTERACTION_MESSAGE_LIMIT,
+    INTERACTION_MESSAGE_MAX_BYTES, INTERACTION_MESSAGE_WINDOW_MS, INTERACTION_PROTOCOL_VERSION,
+};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use crate::assets::WavingItemStore;
+use crate::interaction::{mint_participant_id, InteractionError, InteractionManager};
 use crate::live_state::LiveState;
 use crate::qr;
 use crate::session_token::SessionToken;
@@ -35,9 +40,13 @@ pub struct ServerCtx {
     pub live: LiveState,
     pub waving: Arc<WavingItemStore>,
     pub token: Arc<SessionToken>,
+    pub interaction: Arc<InteractionManager>,
     pub public_url: Arc<Mutex<Option<String>>>,
+    pub interaction_url: Arc<Mutex<Option<String>>>,
     pub audience_dir: PathBuf,
     pub interaction_dir: PathBuf,
+    pub interactive_dir: PathBuf,
+    pub interactive_page_dir: PathBuf,
     pub simulator_dir: PathBuf,
     pub dev_mode: bool,
     pub last_snapshot: Arc<Mutex<fi_protocol::LiveSnapshot>>,
@@ -65,6 +74,18 @@ impl ServerCtx {
         let token = self.token.current()?;
         build_join_url(&base, &token)
     }
+
+    pub fn interaction_join_url(&self) -> Option<String> {
+        self.interaction_url.lock().unwrap().clone()
+    }
+}
+
+pub fn build_quick_interaction_join_url(public_url: &str, token: &str) -> Option<String> {
+    let mut u = url::Url::parse(public_url).ok()?;
+    u.set_path("/interactive/");
+    u.set_query(None);
+    u.query_pairs_mut().append_pair("t", token);
+    Some(u.to_string())
 }
 
 pub fn build_join_url(public_url: &str, token: &str) -> Option<String> {
@@ -402,6 +423,238 @@ async fn local_qr(State(ctx): State<ServerCtx>) -> Response {
     }
 }
 
+async fn interaction_ws_upgrade(
+    State(ctx): State<ServerCtx>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+    if !public_origin_allowed(origin) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    if !ctx.token.is_valid(q.get("t").map(|s| s.as_str())) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    ws.max_message_size(INTERACTION_MESSAGE_MAX_BYTES)
+        .on_upgrade(move |socket| run_interaction_socket(ctx, socket))
+}
+
+fn interaction_frame(message: InteractionHostMessage) -> String {
+    serde_json::to_string(&ServerToClientMessage::Interaction { message }).unwrap_or_default()
+}
+
+async fn send_interaction_message(socket: &mut WebSocket, message: InteractionHostMessage) -> bool {
+    let frame = interaction_frame(message);
+    socket.send(WsMessage::Text(frame.into())).await.is_ok()
+}
+
+async fn send_interaction_error(
+    socket: &mut WebSocket,
+    request_id: &str,
+    activity_id: Option<&str>,
+    err: InteractionError,
+) -> bool {
+    send_interaction_message(
+        socket,
+        InteractionHostMessage::Rejected {
+            request_id: request_id.to_string(),
+            activity_id: err.activity_id.or_else(|| activity_id.map(str::to_string)),
+            code: err.code,
+            message: err.message,
+        },
+    )
+    .await
+}
+
+async fn run_interaction_socket(ctx: ServerCtx, mut socket: WebSocket) {
+    let participant_id = mint_participant_id();
+    let mut updates = ctx.interaction.subscribe();
+    let welcome = InteractionHostMessage::Welcome {
+        participant_id: participant_id.clone(),
+        protocol_version: INTERACTION_PROTOCOL_VERSION,
+        snapshot: ctx.interaction.snapshot(),
+    };
+    if !send_interaction_message(&mut socket, welcome).await {
+        return;
+    }
+    let mut window_start = now_ms();
+    let mut window_count: u32 = 0;
+    loop {
+        tokio::select! {
+            biased;
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(WsMessage::Text(text))) => {
+                        if text.len() > INTERACTION_MESSAGE_MAX_BYTES {
+                            let _ = socket.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 1009, reason: "message too large".into(),
+                            }))).await;
+                            break;
+                        }
+                        let envelope: ClientToServerMessage = match serde_json::from_str(&text) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                if !send_interaction_error(
+                                    &mut socket,
+                                    "",
+                                    None,
+                                    InteractionError {
+                                        code: InteractionErrorCode::InvalidMessage,
+                                        message: "訊息格式不正確。".into(),
+                                        activity_id: None,
+                                    },
+                                ).await { break; }
+                                continue;
+                            }
+                        };
+                        let ClientToServerMessage::Interaction { message } = envelope else {
+                            if !send_interaction_error(
+                                &mut socket,
+                                "",
+                                None,
+                                InteractionError {
+                                    code: InteractionErrorCode::InvalidMessage,
+                                    message: "此連線只接受直播互動訊息。".into(),
+                                    activity_id: None,
+                                },
+                            ).await { break; }
+                            continue;
+                        };
+                        let (request_id, activity_id) = match &message {
+                            InteractionClientMessage::Action { activity_id, request_id, .. } => {
+                                (request_id.clone(), Some(activity_id.clone()))
+                            }
+                            InteractionClientMessage::Join { .. } => (String::new(), None),
+                        };
+                        let now = now_ms();
+                        if now.saturating_sub(window_start) > INTERACTION_MESSAGE_WINDOW_MS {
+                            window_start = now;
+                            window_count = 0;
+                        }
+                        window_count += 1;
+                        if window_count > INTERACTION_MESSAGE_LIMIT * 4 {
+                            let _ = socket.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 1008, reason: "message rate exceeded".into(),
+                            }))).await;
+                            break;
+                        }
+                        if window_count > INTERACTION_MESSAGE_LIMIT {
+                            if !send_interaction_error(
+                                &mut socket,
+                                &request_id,
+                                activity_id.as_deref(),
+                                InteractionError {
+                                    code: InteractionErrorCode::RateLimited,
+                                    message: "操作太頻繁，請稍後再試。".into(),
+                                    activity_id: None,
+                                },
+                            ).await { break; }
+                            continue;
+                        }
+                        if let Err(err) = ctx.interaction.handle_message(&participant_id, &message) {
+                            if !send_interaction_error(
+                                &mut socket,
+                                &request_id,
+                                activity_id.as_deref(),
+                                err,
+                            ).await { break; }
+                        }
+                    }
+                    Some(Ok(WsMessage::Ping(p))) => { let _ = socket.send(WsMessage::Pong(p)).await; }
+                    Some(Ok(WsMessage::Pong(_))) => {}
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+            update = updates.recv() => {
+                let snapshot: Option<InteractionSnapshot> = match update {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        Some(ctx.interaction.snapshot())
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(snapshot) = snapshot {
+                    if !send_interaction_message(
+                        &mut socket,
+                        InteractionHostMessage::Snapshot { snapshot },
+                    ).await { break; }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                if socket.send(WsMessage::Ping(Bytes::new())).await.is_err() { break; }
+            }
+        }
+    }
+    ctx.interaction.leave(&participant_id);
+}
+
+fn interactive_content_type(rel: &str) -> &'static str {
+    if rel.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if rel.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if rel.ends_with(".svg") {
+        "image/svg+xml"
+    } else if rel.ends_with(".png") {
+        "image/png"
+    } else if rel.ends_with(".json") {
+        "application/json"
+    } else {
+        "text/html; charset=utf-8"
+    }
+}
+
+async fn serve_interactive_dir(dir: &Path, prefix: &str, uri: &axum::http::Uri) -> Response {
+    if uri.path() == prefix {
+        let mut r = Response::new(axum::body::Body::empty());
+        *r.status_mut() = StatusCode::PERMANENT_REDIRECT;
+        r.headers_mut().insert(
+            "location",
+            HeaderValue::from_str(&format!("{prefix}/")).unwrap(),
+        );
+        return r;
+    }
+    let rel = uri
+        .path()
+        .strip_prefix(prefix)
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let rel = if rel.is_empty() { "index.html" } else { rel };
+    if rel.contains("..") || rel.contains('\\') {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
+    match tokio::fs::read(dir.join(rel)).await {
+        Ok(bytes) => {
+            let mut r = Response::new(axum::body::Body::from(bytes));
+            r.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static(interactive_content_type(rel)),
+            );
+            if rel.ends_with(".html") {
+                r.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-store"));
+            } else {
+                r.headers_mut().insert(
+                    "cache-control",
+                    HeaderValue::from_static("public, max-age=3600"),
+                );
+            }
+            r
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
+    }
+}
+
+async fn interactive_page(State(ctx): State<ServerCtx>, uri: axum::http::Uri) -> Response {
+    serve_interactive_dir(&ctx.interactive_dir, "/interactive", &uri).await
+}
+
+async fn interactive_obs_page(State(ctx): State<ServerCtx>, uri: axum::http::Uri) -> Response {
+    serve_interactive_dir(&ctx.interactive_page_dir, "/interactivePage", &uri).await
+}
+
 async fn interaction_redirect() -> Response {
     let mut r = Response::new(axum::body::Body::empty());
     *r.status_mut() = StatusCode::PERMANENT_REDIRECT;
@@ -441,6 +694,58 @@ async fn interaction_page(State(ctx): State<ServerCtx>, uri: axum::http::Uri) ->
             r
         }
         Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
+    }
+}
+
+async fn interaction_live_upgrade(
+    State(ctx): State<ServerCtx>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+    if !loopback_origin_allowed(origin) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    ws.on_upgrade(move |socket| run_interaction_live_socket(ctx, socket))
+}
+
+async fn run_interaction_live_socket(ctx: ServerCtx, mut socket: WebSocket) {
+    let mut updates = ctx.interaction.subscribe();
+    if !send_interaction_message(
+        &mut socket,
+        InteractionHostMessage::Snapshot {
+            snapshot: ctx.interaction.snapshot(),
+        },
+    )
+    .await
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            biased;
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(WsMessage::Ping(p))) => { let _ = socket.send(WsMessage::Pong(p)).await; }
+                    Some(Ok(WsMessage::Pong(_))) => {}
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+            update = updates.recv() => {
+                let snapshot = match update {
+                    Ok(snapshot) => snapshot,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => ctx.interaction.snapshot(),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if !send_interaction_message(&mut socket, InteractionHostMessage::Snapshot { snapshot }).await {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                if socket.send(WsMessage::Ping(Bytes::new())).await.is_err() { break; }
+            }
+        }
     }
 }
 
@@ -521,6 +826,13 @@ pub fn public_router(ctx: ServerCtx) -> Router {
         .route("/interactionPage", get(interaction_page))
         .route("/interactionPage/", get(interaction_page))
         .route("/interactionPage/{*rest}", get(interaction_page))
+        .route("/interactive", get(interactive_page))
+        .route("/interactive/", get(interactive_page))
+        .route("/interactive/{*rest}", get(interactive_page))
+        .route("/interactivePage", get(interactive_obs_page))
+        .route("/interactivePage/", get(interactive_obs_page))
+        .route("/interactivePage/{*rest}", get(interactive_obs_page))
+        .route("/interaction/ws", get(interaction_ws_upgrade))
         .route("/ws", get(public_ws_upgrade))
         .fallback_service(audience_service)
         .layer(middleware::from_fn(security_headers))
@@ -538,6 +850,10 @@ pub fn local_router(ctx: ServerCtx) -> Router {
         .route("/interactionPage", get(interaction_page))
         .route("/interactionPage/", get(interaction_page))
         .route("/interactionPage/{*rest}", get(interaction_page))
+        .route("/interactivePage", get(interactive_obs_page))
+        .route("/interactivePage/", get(interactive_obs_page))
+        .route("/interactivePage/{*rest}", get(interactive_obs_page))
+        .route("/interaction/live", get(interaction_live_upgrade))
         .route("/live", get(live_upgrade));
     if ctx.dev_mode {
         let sim = tower_http::services::ServeDir::new(ctx.simulator_dir.clone())

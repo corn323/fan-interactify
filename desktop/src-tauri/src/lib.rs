@@ -1,6 +1,9 @@
 use fi_core::app_service::{AppPaths, AppRuntimeState, AppService};
+use fi_core::interaction::InteractionError;
 use fi_core::settings::SettingsPatch;
-use fi_protocol::{AppSettings, ConnectionMode, ThemeMode};
+use fi_protocol::{
+    AppSettings, ConnectionMode, InteractionActivityInput, InteractionActivityView, ThemeMode,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,6 +176,57 @@ fn get_short_url(app: tauri::AppHandle) -> fi_core::short_url::ShortUrlState {
     svc(&app).short_url_state()
 }
 
+fn interaction_err(err: InteractionError) -> String {
+    err.message
+}
+
+#[tauri::command]
+fn interaction_get_state(app: tauri::AppHandle) -> Value {
+    let service = svc(&app);
+    json!({
+        "snapshot": service.interaction_snapshot(),
+        "joinUrl": service.interaction_join_url(),
+    })
+}
+
+#[tauri::command]
+fn interaction_create_activity(
+    app: tauri::AppHandle,
+    input: InteractionActivityInput,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_create_activity(input)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_start_activity(
+    app: tauri::AppHandle,
+    activity_id: Option<String>,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_start_activity(activity_id.as_deref())
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_update_activity(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    prompt: Option<String>,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_update_activity(title.as_deref(), prompt.as_deref())
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_end_activity(app: tauri::AppHandle) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_end_activity()
+        .map_err(interaction_err)
+}
+
 #[tauri::command]
 async fn generate_short_url(
     app: tauri::AppHandle,
@@ -317,6 +371,22 @@ fn build_paths(app: &tauri::AppHandle) -> AppPaths {
         ],
         resource.join("interactionPage"),
     );
+    let interactive_dir = pick_existing(
+        &[
+            resource.join("interactive"),
+            repo_fallback("interactive"),
+            repo_fallback("desktop/resources/interactive"),
+        ],
+        resource.join("interactive"),
+    );
+    let interactive_page_dir = pick_existing(
+        &[
+            resource.join("interactivePage"),
+            repo_fallback("interactivePage"),
+            repo_fallback("desktop/resources/interactivePage"),
+        ],
+        resource.join("interactivePage"),
+    );
     let cloudflared_name = if cfg!(windows) {
         "cloudflared.exe"
     } else {
@@ -348,6 +418,8 @@ fn build_paths(app: &tauri::AppHandle) -> AppPaths {
         user_data_dir,
         audience_dir: audience_dir.clone(),
         interaction_dir,
+        interactive_dir,
+        interactive_page_dir,
         simulator_dir: repo_fallback("tools/simulator"),
         classic_dir: audience_dir,
         cloudflared_binary,
@@ -408,6 +480,11 @@ pub fn run() {
             get_qr_code,
             get_join_url,
             get_short_url,
+            interaction_get_state,
+            interaction_create_activity,
+            interaction_start_activity,
+            interaction_update_activity,
+            interaction_end_activity,
             generate_short_url,
             service_start,
             service_stop,
@@ -456,6 +533,26 @@ pub fn run() {
                 pump_tasks.push(tauri::async_runtime::spawn(async move {
                     while let Some(snap) = live_rx.recv().await {
                         let _ = h.emit("event:live", snap);
+                    }
+                }));
+            }
+            {
+                let mut interaction_rx = svc.subscribe_interaction();
+                let weak = Arc::downgrade(&svc);
+                let h = handle.clone();
+                pump_tasks.push(tauri::async_runtime::spawn(async move {
+                    loop {
+                        match interaction_rx.recv().await {
+                            Ok(snapshot) => {
+                                let _ = h.emit("event:interaction", snapshot);
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                if let Some(s) = weak.upgrade() {
+                                    let _ = h.emit("event:interaction", s.interaction_snapshot());
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
                     }
                 }));
             }

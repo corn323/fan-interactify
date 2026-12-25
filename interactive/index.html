@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141018">
+  <meta name="color-scheme" content="dark">
+  <title>Fan-Interactify・直播互動</title>
+  <link rel="stylesheet" href="./interactive.css">
+</head>
+
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Fan-Interactify</span>
+      </div>
+      <div class="status" id="status" data-state="connecting" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">正在連線…</span>
+      </div>
+    </header>
+
+    <section class="card intro-card" aria-labelledby="page-heading">
+      <p class="eyebrow">
+        直播互動
+      </p>
+      <h1 id="page-heading" class="page-heading">
+        一起參與直播
+      </h1>
+      <p class="intro-hint" id="identity-hint">
+        連線後會自動以匿名身分加入，也可以設定暱稱。
+      </p>
+      <div class="nickname-row">
+        <label class="sr-only" for="nickname">暱稱（選填）</label>
+        <input
+          id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname"
+          placeholder="暱稱（選填，最多 24 字）"
+        >
+        <button id="nickname-save" class="ghost-button" type="button">
+          更新暱稱
+        </button>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" role="alert" hidden></div>
+
+    <section class="card activity-card" aria-labelledby="activity-heading">
+      <div class="card-head">
+        <h2 id="activity-heading" class="card-title">
+          目前活動
+        </h2>
+        <span id="activity-badge" class="badge" data-status="none">無活動</span>
+      </div>
+      <p id="activity-title" class="activity-title">
+        等待直播主建立活動
+      </p>
+      <p id="activity-prompt" class="activity-prompt" hidden></p>
+      <button id="test-button" class="primary-button action-button" type="button" hidden>
+        送出測試
+      </button>
+      <p id="activity-empty" class="hint">
+        你仍然可以送出即時反應，也能為共同目標加分。
+      </p>
+      <p id="activity-meta" class="meta" hidden></p>
+    </section>
+
+    <section class="card" aria-labelledby="reaction-heading">
+      <div class="card-head">
+        <h2 id="reaction-heading" class="card-title">
+          即時反應
+        </h2>
+        <span class="meta">輕點送出</span>
+      </div>
+      <div class="reaction-grid">
+        <button class="reaction-button" type="button" data-reaction="heart">
+          <span class="reaction-name">愛心</span>
+          <span class="reaction-count" id="count-heart">0</span>
+        </button>
+        <button class="reaction-button" type="button" data-reaction="clap">
+          <span class="reaction-name">拍手</span>
+          <span class="reaction-count" id="count-clap">0</span>
+        </button>
+        <button class="reaction-button" type="button" data-reaction="fire">
+          <span class="reaction-name">火焰</span>
+          <span class="reaction-count" id="count-fire">0</span>
+        </button>
+        <button class="reaction-button" type="button" data-reaction="laugh">
+          <span class="reaction-name">笑聲</span>
+          <span class="reaction-count" id="count-laugh">0</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="card goal-card" aria-labelledby="goal-heading">
+      <div class="card-head">
+        <h2 id="goal-heading" class="card-title">
+          共同目標
+        </h2>
+        <span class="goal-numbers"><span id="goal-current">0</span> / <span id="goal-target">100</span></span>
+      </div>
+      <div
+        id="goal-track" class="goal-track" role="progressbar" aria-label="共同目標進度"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+      >
+        <div id="goal-fill" class="goal-fill"></div>
+      </div>
+      <div class="goal-actions">
+        <button class="goal-button" type="button" data-goal="1">
+          加 1 分
+        </button>
+        <button class="goal-button" type="button" data-goal="3">
+          加 3 分
+        </button>
+        <button class="goal-button" type="button" data-goal="5">
+          加 5 分
+        </button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="leaderboard-heading">
+      <div class="card-head">
+        <h2 id="leaderboard-heading" class="card-title">
+          排行榜
+        </h2>
+        <span class="meta"><span id="participant-count">0</span> 人在線</span>
+      </div>
+      <p id="leaderboard-empty" class="hint">
+        尚無分數。參加互動後，分數會出現在這裡。
+      </p>
+      <ol id="leaderboard" class="leaderboard" hidden></ol>
+    </section>
+
+    <footer class="footer">
+      第一階段・連線測試。目前提供測試活動、即時反應與共同目標。
+    </footer>
+  </main>
+  <script src="./interactive.js"></script>
+</body>
+
+</html>

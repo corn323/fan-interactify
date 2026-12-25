@@ -68,7 +68,98 @@ export interface AppRuntimeState {
   shortUrl: ShortUrlState
   deviceCount: number
   relayAvailable: boolean
+  interactionJoinUrl: string | null
   updatedAt: number
+}
+
+export type InteractionActivityKind =
+  | 'quiz'
+  | 'vote'
+  | 'prediction'
+  | 'word-cloud'
+  | 'qa'
+  | 'raffle'
+  | 'test'
+export type InteractionActivityStatus = 'draft' | 'open' | 'ended'
+export type InteractionReactionKind = 'heart' | 'clap' | 'fire' | 'laugh'
+
+export interface InteractionOption {
+  id: string
+  label: string
+}
+
+export interface InteractionActivityInput {
+  kind: InteractionActivityKind
+  title: string
+  prompt?: string | null
+  options?: InteractionOption[]
+  allowChange?: boolean
+  correctOptionId?: string | null
+}
+
+export interface InteractionTally {
+  optionId: string
+  count: number
+}
+
+export interface InteractionActivityView {
+  id: string
+  kind: InteractionActivityKind
+  status: InteractionActivityStatus
+  title: string
+  prompt?: string
+  options: InteractionOption[]
+  allowChange: boolean
+  createdAt: number
+  updatedAt: number
+  endedAt?: number
+  testCount: number
+  tallies: InteractionTally[]
+}
+
+export interface InteractionReactionCounts {
+  heart: number
+  clap: number
+  fire: number
+  laugh: number
+}
+
+export interface InteractionGoal {
+  current: number
+  target: number
+}
+
+export interface InteractionLeaderboardEntry {
+  participantId: string
+  nickname?: string
+  score: number
+}
+
+export interface InteractionSnapshot {
+  protocolVersion: number
+  revision: number
+  updatedAt: number
+  primaryActivity: InteractionActivityView | null
+  reactions: InteractionReactionCounts
+  goal: InteractionGoal
+  leaderboard: InteractionLeaderboardEntry[]
+  participantCount: number
+}
+
+export interface InteractionStatePayload {
+  snapshot: InteractionSnapshot
+  joinUrl: string | null
+}
+
+export const DEFAULT_INTERACTION_SNAPSHOT: InteractionSnapshot = {
+  protocolVersion: 1,
+  revision: 0,
+  updatedAt: 0,
+  primaryActivity: null,
+  reactions: { heart: 0, clap: 0, fire: 0, laugh: 0 },
+  goal: { current: 0, target: 100 },
+  leaderboard: [],
+  participantCount: 0,
 }
 
 export interface AppVersionInfo {

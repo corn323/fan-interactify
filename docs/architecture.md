@@ -8,22 +8,24 @@ Fan-Interactify 由 Tauri 2 桌面程式（Rust + Svelte 5）、Rust Relay 與�
 Cargo.toml                 # workspace：crates/* + desktop/src-tauri
 crates/
   fi-protocol/             # v1 訊息型別（權威形狀定義）、驗證、常數上限
-  fi-core/                 # LiveState、Token、Settings/SQLite、圖片、QR、ShortUrl、TunnelManager、LocalHost(Axum 3001/3002)
+  fi-core/                 # LiveState、Token、Settings/SQLite、圖片、QR、ShortUrl、TunnelManager、LocalHost(Axum 3001/3002)、interaction/（直播互動 Manager）
   fi-relay/                # VPS Relay Worker（Axum），含 Control/Data Plane 模組與節點間同步
   fi-transport/            # Host 端 VPS Transport + P2P 策略/信令狀態機（與 Relay 解耦）
 desktop/
-  src/                     # Svelte 5 + Vite 前端
+  src/                     # Svelte 5 + Vite 前端（含「直播互動」分頁）
   src-tauri/               # Tauri 2 殼：window/tray/IPC/sidecar 啟動，邏輯呼叫 fi-core/fi-transport
 audience/                  # 原靜態頁（由 fi-core / fi-relay 提供）— 僅最小改動加故障轉移
 interactionPage/           # 原 OBS 頁唯一來源；liveStickInteractionPage/ 為建置生成副本（不入庫）
+interactive/               # 直播互動觀眾頁（第一階段，獨立於 audience/）
+interactivePage/           # OBS 直播互動圖層（第一階段，獨立於 interactionPage/）
 ```
 
 Rust 執行緒模型：Tokio 多執行緒；每連線有界 `mpsc`（預設 256，慢速消費者先丟 motion、控制訊息保留）；無無上限佇列（見各模組 cap）。Tauri commands 只做轉呼叫與序列化，不在 UI 執行緒跑網路迴圈。
 
 ## Local Host（fi-core）
 
-- Public（127.0.0.1:3001）：觀眾 HTTP/WS `/ws?t=`，token 恆定時間驗證、Origin 允許清單、訊息限流、welcome/display/assets。
-- Local（127.0.0.1:3002）：`/live` 快照廣播（LiveState 50ms 節流）、`/qr.svg`、`/api/state`、`/api/dev/session`、`/simulator`（dev 工具，`tools/simulator/`）；loopback + Origin 雙驗證、拒絕 forwarded header。
+- Public（127.0.0.1:3001）：觀眾 HTTP/WS `/ws?t=`，token 恆定時間驗證、Origin 允許清單、訊息限流、welcome/display/assets；另有直播互動 `/interactive[/?t=]`、`/interaction/ws?t=`（`InteractionManager` 獨立狀態與限流，見 [`interaction-architecture.md`](interaction-architecture.md)）。
+- Local（127.0.0.1:3002）：`/live` 快照廣播（LiveState 50ms 節流）、`/interaction/live`（互動 snapshot 唯讀推送）、`/qr.svg`、`/api/state`、`/api/dev/session`、`/simulator`（dev 工具，`tools/simulator/`）；loopback + Origin 雙驗證、拒絕 forwarded header。
 - LiveState 演算法逐字移植：死區 12°、`intensity=min(1,|gamma|/45°)`、TTL 15s、max 1000、插入序快照。
 - TunnelManager：spawn 隨安裝包附帶的 cloudflared，解析 `trycloudflare.com` URL，去重啟動，異常退避重連，停止時 kill 子程序樹（Windows `taskkill /T /F`），Windows 下並以 `CREATE_NO_WINDOW` 避免主控台視窗跳出（stdout/stderr 仍為管道，供 URL 解析與診斷）；建置期以 `desktop/scripts/download-cloudflared.mjs` 釘選版本並驗證 SHA256。
 
@@ -73,15 +75,20 @@ Audience ──────▶ │ Worker VPS-2 (relay2.corn323.com)：相同程
 | `display` | 版本化狀態 | `(epoch,version)` 決策、ACK（PUT 回版本）、重連後 welcome 補發最新版 |
 | `signal` | 協商 | 單 peer 序內、大小上限、逾時 fallback |
 | `host-status` / `client-joined/left` | 狀態通知 | 不合併、Host 重連後以 welcome clientCount 校正 |
+| `interaction` / `interaction-broadcast` | 直播互動（獨立） | `InteractionSnapshot` revision 單調去重、5s 12 則 soft 限流；不進 `AudienceEvent`/`LiveState`（見 [`interaction-protocol.md`](interaction-protocol.md)） |
 
 全域：`protocolVersion=1` 不變；新欄位 optional；觀眾頁面忽略未知欄位。
 
 ## IPC（Tauri）
 
-commands（見 `desktop/src-tauri/src/lib.rs` 的 `generate_handler!`）：`get_state/get_settings/save_settings/get_version/get_qr_code/get_join_url/get_short_url/generate_short_url/service_start/service_stop/tunnel_start/tunnel_restart/tunnel_set_mode/devices_clear/waving_item_get_asset/waving_item_import_image/data_reset_settings/data_clear_legacy`；events：`event:state`、`event:live`（另有主題/最大化等視窗事件由前端處理）。Capability allowlist 僅開放必要 commands + opener；CSP `default-src 'self'`（見 `tauri.conf.json`）。
+commands（見 `desktop/src-tauri/src/lib.rs` 的 `generate_handler!`）：`get_state/get_settings/save_settings/get_version/get_qr_code/get_join_url/get_short_url/generate_short_url/service_start/service_stop/tunnel_start/tunnel_restart/tunnel_set_mode/devices_clear/waving_item_get_asset/waving_item_import_image/data_reset_settings/data_clear_legacy` 及直播互動 commands（見 `desktop/src/lib/bridge.ts`）；events：`event:state`、`event:live`、`event:interaction`（另有主題/最大化等視窗事件由前端處理）。Capability allowlist 僅開放必要 commands + opener；CSP `default-src 'self'`（見 `tauri.conf.json`）。
 
 ## 資料遷移
 
 - 同一 DB 檔案路徑與 `settings` 表、`app.settings` JSON 形狀；rusqlite 開啟後 schema v2 相容讀取，v3 僅新增 `migration` 記錄表（加法）。
 - 既有使用者資料目錄中的舊 `userData.db` 裝置紀錄會在啟動時匯入（`legacy_*` 表保存匯入結果與備份），匯入失敗不阻斷啟動；可用「清除舊資料」刪除匯入紀錄。
 - 圖片：同目錄同命名，不重新上傳；VPS asset 同步沿用「host 上傳、session 期間 relay 提供」行為，asset 雜湊一致才跳過（避免重複大傳輸）。
+
+## 直播互動（2.1.0 第一階段）
+
+與螢光棒平行、完全隔離的新子系統：`crates/fi-core/src/interaction/manager.rs` 維護 `InteractionSnapshot`（Test 主要活動、常駐 reaction/goal、去重與排行榜），Quick 走 `/interaction/ws?t=`、VPS 走 `/signal` 的 `interaction`／`interaction-broadcast`、OBS 走本機 `/interaction/live`；桌面新增「直播互動」分頁、觀眾頁 `interactive/` 與 OBS 圖層 `interactivePage/`。第一階段只開放 Test／reaction／goal 資料流，七個最終模組、文字 UGC 與 Store 合規尚未完成，版本號仍為 2.0.0。詳見 [`interaction-architecture.md`](interaction-architecture.md)、[`interaction-protocol.md`](interaction-protocol.md)、[`interaction-security.md`](interaction-security.md)。

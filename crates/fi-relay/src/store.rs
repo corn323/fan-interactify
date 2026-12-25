@@ -1,6 +1,7 @@
 //! In-memory session store + display rules.
 use fi_protocol::{
-    AudienceEvent, DisplayPayload, RelayBatchItem, VpsSessionMode, WavingItemPreset,
+    AudienceEvent, DisplayPayload, InteractionSnapshot, RelayBatchItem, VpsSessionMode,
+    WavingItemPreset,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -102,6 +103,8 @@ pub struct ClientConn {
     pub last_seq: i64,
     pub window_start: u64,
     pub window_count: u32,
+    pub interaction_window_start: u64,
+    pub interaction_window_count: u32,
     pub tx: mpsc::Sender<String>,
 }
 
@@ -125,6 +128,8 @@ pub struct Session {
     pub clients: HashMap<String, ClientConn>,
     /// Latest motion per client on THIS worker (aggregation buffer).
     pub latest_motion: HashMap<String, (u64, f64, u64)>,
+    /// Latest interaction snapshot broadcast by the host (revision monotonic).
+    pub interaction_snapshot: Option<InteractionSnapshot>,
 }
 
 impl Session {
@@ -276,6 +281,7 @@ impl Store {
                     single_node: s.single_node,
                     clients: std::mem::take(&mut s.clients),
                     latest_motion: std::mem::take(&mut s.latest_motion),
+                    interaction_snapshot: s.interaction_snapshot.take(),
                 });
                 false
             } else {

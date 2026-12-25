@@ -283,6 +283,7 @@ pub(crate) fn test_relay_config(trust_proxy: bool) -> RelayConfig {
         host: "127.0.0.1".into(),
         port: 8787,
         audience_dir: std::path::PathBuf::from("audience"),
+        interactive_dir: std::path::PathBuf::from("interactive"),
         host_key: String::new(),
         public_base_url: None,
         allowed_origins: Vec::new(),
@@ -641,6 +642,7 @@ pub async fn create_session(
         single_node: true,
         clients: HashMap::new(),
         latest_motion: HashMap::new(),
+        interaction_snapshot: None,
     };
     {
         let mut map = match st.store.sessions.write() {
@@ -1210,12 +1212,71 @@ pub async fn root_page(State(st): State<AppState>, _headers: HeaderMap) -> Respo
     }
 }
 
+fn interactive_content_type(rel: &str) -> &'static str {
+    if rel.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if rel.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if rel.ends_with(".svg") {
+        "image/svg+xml"
+    } else if rel.ends_with(".png") {
+        "image/png"
+    } else if rel.ends_with(".json") {
+        "application/json"
+    } else {
+        "text/html; charset=utf-8"
+    }
+}
+
+async fn interactive_page(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+    if uri.path() == "/interactive" {
+        let mut r = Response::new(axum::body::Body::empty());
+        *r.status_mut() = StatusCode::PERMANENT_REDIRECT;
+        r.headers_mut().insert(
+            "location",
+            axum::http::HeaderValue::from_static("/interactive/"),
+        );
+        return r;
+    }
+    let rel = uri
+        .path()
+        .strip_prefix("/interactive")
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let rel = if rel.is_empty() { "index.html" } else { rel };
+    if rel.contains("..") || rel.contains('\\') {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
+    match tokio::fs::read(st.config.interactive_dir.join(rel)).await {
+        Ok(bytes) => {
+            let mut r = Response::new(axum::body::Body::from(bytes));
+            r.headers_mut().insert(
+                "content-type",
+                axum::http::HeaderValue::from_static(interactive_content_type(rel)),
+            );
+            r.headers_mut().insert(
+                "cache-control",
+                axum::http::HeaderValue::from_static(if rel.ends_with(".html") {
+                    "no-store"
+                } else {
+                    "public, max-age=300"
+                }),
+            );
+            r
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
+    }
+}
+
 pub fn router(st: AppState) -> Router {
     let audience_service = tower_http::services::ServeDir::new(st.config.audience_dir.clone())
         .append_index_html_on_directories(false);
     Router::new()
         .route("/health", get(health))
         .route("/", get(root_page))
+        .route("/interactive", get(interactive_page))
+        .route("/interactive/", get(interactive_page))
+        .route("/interactive/{*rest}", get(interactive_page))
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/{id}/join-check", get(join_check))
         // Credential issuance must work cross-origin after failover (page

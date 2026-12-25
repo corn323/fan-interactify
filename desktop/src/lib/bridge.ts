@@ -7,6 +7,10 @@ import type {
   AppSettings,
   AppVersionInfo,
   ConnectionMode,
+  InteractionActivityInput,
+  InteractionActivityView,
+  InteractionSnapshot,
+  InteractionStatePayload,
   RendererWavingItemAsset,
   SettingsPatch,
   ShortUrlState,
@@ -39,6 +43,33 @@ export async function getJoinUrl(): Promise<string | null> {
 
 export async function getShortUrl(): Promise<ShortUrlState> {
   return invoke<ShortUrlState>('get_short_url')
+}
+
+export async function interactionGetState(): Promise<InteractionStatePayload> {
+  return invoke<InteractionStatePayload>('interaction_get_state')
+}
+
+export async function interactionCreateActivity(
+  input: InteractionActivityInput,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_create_activity', { input })
+}
+
+export async function interactionStartActivity(
+  activityId: string | null,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_start_activity', { activityId })
+}
+
+export async function interactionUpdateActivity(
+  title: string | null,
+  prompt: string | null,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_update_activity', { title, prompt })
+}
+
+export async function interactionEndActivity(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_end_activity')
 }
 
 export async function generateShortUrl(force = false): Promise<ShortUrlState> {
@@ -127,6 +158,12 @@ export function onLiveSnapshot(
   listener: (payload: { updatedAt: number, devices: unknown[] }) => void,
 ): Promise<UnlistenFn> {
   return listen('event:live', e => listener(e.payload as { updatedAt: number, devices: unknown[] }))
+}
+
+export function onInteractionSnapshot(
+  listener: (payload: InteractionSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<InteractionSnapshot>('event:interaction', e => listener(e.payload))
 }
 
 export function onMaximizedChange(listener: (payload: boolean) => void): UnlistenFn {
