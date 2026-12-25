@@ -15,16 +15,16 @@ Fan-Interactify 是一款給實況主使用的免費直播觀眾互動應援工�
 | 線上協定 | `crates/fi-protocol` |
 | 觀眾頁面 | `audience/` |
 | OBS 螢光棒互動頁面 | `interactionPage/`（建置產生 `liveStickInteractionPage/`，不入庫） |
-| 直播互動觀眾頁 | `interactive/`（第一階段，獨立於螢光棒） |
-| OBS 直播互動圖層 | `interactivePage/`（第一階段，獨立於螢光棒 OBS 頁） |
+| 直播互動觀眾頁 | `interactive/`（獨立於螢光棒） |
+| OBS 直播互動圖層 | `interactivePage/`（獨立於螢光棒 OBS 頁） |
 
 深入文件：[架構](docs/architecture.md)、[協定](docs/protocol.md)、[資訊安全模型](docs/security-model.md)、[直播互動架構](docs/interaction-architecture.md)、[直播互動協定](docs/interaction-protocol.md)、[直播互動資安模型](docs/interaction-security.md)、[Relay 部署](docs/relay-deployment.md)、[P2P 實施評估](docs/p2p-plan.md)、[簽章與下載來源說明](docs/signing.md)、[MSIX 與 Microsoft Store 手冊](docs/msix-store.md)、[隱私政策](docs/privacy-policy.md)。
 
-**2.1.0 第一階段（開發中，工作區版本仍為 2.0.0）**：新增獨立於螢光棒的「直播互動」基礎架構（第四分頁「直播互動」、觀眾頁 `interactive/`、OBS 互動圖層 `interactivePage/`、Quick／VPS 連線與測試活動／反應／共同目標資料流）。七個最終模組（問答／猜歌、投票、預測、即時反應、文字雲／Q&A、抽獎、共同目標完整玩法）與 UGC 審核尚未開放，不宣稱 2.1.0 已完成。
+**2.1.0（開發中、最終驗收階段，工作區版本仍標示 2.0.0，尚未正式發布）**：新增獨立於螢光棒的「直播互動」子系統七個模組——問答／猜歌、投票、預測、即時反應、文字雲、觀眾 Q&A、抽獎（含共同目標與排行榜）——均已完成程式實作與本機整合驗證，含文字雲／Q&A 的主持人審核（通過／隱藏／移除）、檢舉、置頂／已回答與本場次封鎖。Microsoft Store 目前仍為 **2.0.0**，未上架 2.1.0。正式 VPS 尚未部署新版 Relay，VPS 模式的互動功能須待 Relay 更新部署後才可在正式環境使用（本機雙節點 Relay 測試不受影響）。
 
 ## 主要功能
 
-- 四個分頁：首頁（版本與作者資訊）、設定（啟動服務、連線模式、QR Code 與網址、觀眾人數、OBS 說明）、螢光棒自訂（經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽）、直播互動（第一階段：加入網址、測試活動、反應與共同目標、participantCount；七模組尚未開放）
+- 四個分頁：首頁（版本與作者資訊）、設定（啟動服務、連線模式、QR Code 與網址、觀眾人數、OBS 說明）、螢光棒自訂（經典螢光棒或自訂圖片、顏色、大小、揮舞幅度、即時預覽）、直播互動（加入連結、七模組活動管理：問答／猜歌、投票、預測、文字雲、Q&A、抽獎、連線測試，以及文字雲／Q&A 審核與抽獎排除／抽選的操作）
 - 公開連線三種模式：Cloudflare Quick Tunnel（免設定、臨時網址）、VPS 中繼（雙節點故障轉移）、VPS P2P（WebRTC 直連，失敗自動改走 Relay）
 - QR Code（常駐設定頁與 OBS 內皆可掃）、原網址與短網址（建立失敗時仍可分享原網址）
 - 觀眾頁面支援方向感測器權限流程、斷線重連與跨節點故障轉移（含 Bootstrap 固定入口程式）
@@ -69,6 +69,15 @@ NSIS 安裝包未簽章，Windows SmartScreen 可能跳出警告；確認檔案�
 
 公開網址是臨時的：重新建立連線後 QR Code 與短網址都會改變，需要重新分享。
 
+### 直播互動使用方式（2.1.0，開發中）
+
+1. 啟動服務（任一連線模式）後，切換到「直播互動」分頁，複製該頁的觀眾互動連結（與螢光棒加入連結不同）分享給觀眾；觀眾以瀏覽器開啟即可加入（可選設暱稱，不需帳號），重連會在同一瀏覽器工作階段恢復本人狀態。
+2. 主持人在「直播互動」建立活動（草稿→開始；問答／預測可鎖定、揭曉，投票可結束公布，抽獎關閉參加後抽選），觀眾頁與 OBS 互動圖層會即時同步。
+3. 文字雲與 Q&A 內容先經主持人審核（通過才公開）；主持人可隱藏／移除、置頂、標記已回答、查看檢舉與封鎖違規參與者（僅本場次）。抽獎由主持端隨機抽選（免費參加、無投注），排除名單與參加者完整名單僅主持端可見，觀眾與 OBS 只看到人數與得獎者顯示名稱。
+4. OBS 互動圖層：`http://localhost:3001/interactivePage/`（透明背景，連本機 `127.0.0.1:3002/interaction/live`），只顯示公開資料，不含待審核內容與主持人專用資訊。
+
+連線模式差異（互動同樣適用）：**Quick Tunnel** 由桌面程式附帶的 `cloudflared` 把本機服務臨時公開，觀眾流量經 Cloudflare 直達主持人電腦，網址每次重啟都改變；**VPS Relay** 經雙節點 Rust Relay 轉送與快取同步，適合較多觀眾。正式 VPS 目前仍為舊版 Relay、尚未部署 2.1.0 互動協定，因此正式環境的 VPS 互動功能不可用，須待部署更新後才可宣稱支援。
+
 觀眾關閉頁面或斷線後，主播端會在約 15 至 20 秒內（每 4 秒心跳、逾時清理）自動把該裝置從互動畫面與在線人數中移除，不必等到服務重啟；觀眾重新掃描 QR Code 即可重新加入。
 
 ## 架構概覽
@@ -99,7 +108,7 @@ OBS ──瀏覽器來源──▶ http://localhost:3001/interactionPage/?layer=
 |---|---|---|
 | 螢光棒 | `http://localhost:3001/interactionPage/?layer=sticks` | 1920×1080 |
 | QR Code | `http://localhost:3001/interactionPage/?layer=qr` | 360×360 |
-| 直播互動圖層（第一階段） | `http://localhost:3001/interactivePage/` | 1920×1080 |
+| 直播互動圖層 | `http://localhost:3001/interactivePage/` | 1920×1080 |
 
 前三者可分別移動與縮放；QR Code 勿縮太小以維持可掃描性。不帶參數的
 `http://localhost:3001/interactionPage/` 為螢光棒合併圖層（QR 在左上角）；
@@ -249,6 +258,7 @@ Relay（伺服器端 `RELAY_*`）：完整清單、systemd 與 Caddy 設定見
 - **Bootstrap 固定入口未部署**：`audience/bootstrap.html` 程式已備妥，但尚未部署到固定網域；未設定 `FAN_INTERACTIFY_BOOTSTRAP_URL` 前，QR 直指 Primary，Primary 在被掃描前故障時觀眾頁面無法載入。
 - **簽章狀態**：GitHub 的 NSIS 安裝包未經 Authenticode 簽章（SmartScreen 可能提示）；GitHub 附加的 MSIX 為暫時身分的開發自簽（非受信任簽章）；Microsoft Store 版**已上架**（[商店頁面](https://apps.microsoft.com/detail/9pc5v0cfmt98)，v2.0.0），由微軟重新簽章交付，是避開 Smart App Control 阻擋的正式管道；SignPath Foundation 簽章**尚未核准**。各來源差異見 [`docs/signing.md`](docs/signing.md)，MSIX/上架步驟見 [`docs/msix-store.md`](docs/msix-store.md)。
 - **Quick Tunnel 為臨時連線**：免費且網址易變，不保證穩定度；觀眾人數多時建議使用 VPS 模式。
+- **2.1.0 未正式發布、正式 VPS 未部署新版 Relay**：互動七模組目前僅在本機（Quick Tunnel 或本機雙節點 Relay）驗證完成；正式 VPS 仍為舊版 Relay，部署更新前不要宣稱正式 VPS 已可使用互動功能。Microsoft Store 版仍為 2.0.0。
 - **容量上限**：本機 LiveState 最多 1000 位裝置、Relay 每 Session 中繼 1000 位、P2P 直連上限 500 人（設定上限）；實際上限受直播主機器與上行頻寬限制。
 - **平台驗收程度**：Windows x64 有完整桌面 E2E 自動驗證；macOS（arm64/x64）、Linux（x64/arm64）、Windows ARM64 目前僅 CI 建置出安裝包並驗證產物，尚未在各平台實機完整操作驗收（三種連線模式、OBS 畫面皆同），Windows ARM64 的 Quick Tunnel 亦未實測（內含 amd64 版 cloudflared 以模擬執行）。macOS 安裝包未經 Apple 公證，Gatekeeper 可能阻擋第一次打開。
 - **兩節點非多數決共識**：靠 epoch fencing 與 primary-only 寫入安全降級，不宣稱 quorum HA，細節見 [`docs/architecture.md`](docs/architecture.md)。

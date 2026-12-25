@@ -1,12 +1,17 @@
 # Fan-Interactify Privacy Policy
 
-Last updated: December 15, 2026
+Last updated: December 26, 2026
 
 This policy describes how Fan-Interactify processes information when you use the
 desktop application, the audience web page, or the relay services. It is based
 on the behavior of the released software (version 2.0.0) and the services it
-connects to. Where a third party processes information under its own terms,
-this policy says so instead of attributing that processing to Fan-Interactify.
+connects to. It also describes, as a draft for the in-development version
+2.1.0 live-interaction features (quiz, voting, prediction, word cloud, Q&A,
+raffle, reactions, and community goal), the data flows implemented in the
+current code; those features have not been released yet, and the Microsoft
+Store version remains 2.0.0 at the time of this draft. Where a third party
+processes information under its own terms, this policy says so instead of
+attributing that processing to Fan-Interactify.
 
 ## Overview
 
@@ -66,7 +71,11 @@ state **in memory only**: a random per-connection device identifier, the
 current rotation and intensity derived from the audience device's tilt, and
 join/last-seen timestamps used to remove disconnected audience members after
 about 15–20 seconds without a heartbeat. This live state is not written to
-the database and is discarded when the service stops.
+the database and is discarded when the service stops. The same in-memory-only
+treatment applies to live-interaction state (submissions, pending text
+content, likes/reports, raffle entrants, blocks, scores): it is not written
+to the database and is discarded when the service stops or the session is
+reset (see the live-interaction section below).
 
 The QR code is generated locally on the host's computer from the session
 join URL. No QR-code web service is used.
@@ -101,6 +110,83 @@ values; clearing the browser's site data removes them. `sessionStorage`
 entries are discarded when the tab or browser is closed; `localStorage` and
 IndexedDB entries remain in the browser profile until cleared or evicted by
 the browser.
+
+### Live interaction features (2.1.0, in development)
+
+The desktop application also has a separate live-interaction feature set
+(quiz/song guessing, voting, prediction, reactions, community goal, word
+cloud, audience Q&A, and raffle), served from the audience page at
+`/interactive/` and the OBS interaction layer at `/interactivePage/`. For
+these features, an audience member's browser may additionally send:
+
+- an optional nickname (at most 24 characters), stored only in the browser's
+  `sessionStorage` on that device and sent with the join request so the host
+  and other audience members can show it next to scores or approved
+  contributions;
+- a temporary, server-minted participant identifier for the session. In
+  Quick Tunnel mode the identifier is minted by the host application and the
+  audience page offers it back from `sessionStorage` on reconnect within the
+  same browser session, so scores, submissions, and pending own items are
+  restored; in relay modes the credential-bound client identifier serves the
+  same purpose. There is still no account, and clearing the browser's site
+  data or using another device starts over with a new identifier;
+- quiz, vote, and prediction choices, and short free-text answers for
+  short-answer/song questions (judged only on the host's computer; the raw
+  text of these answers is not broadcast to other audience members);
+- word-cloud submissions (short text, up to 40 characters) and Q&A questions
+  (up to 120 characters). Both start as pending and are shown to other
+  audience members and to the OBS layer only after the host approves them;
+  the host can also hide or remove them. The audience page shows a short
+  content notice before submission (do not submit personal sensitive data or
+  advertising, hateful, harassing, or illegal content; the host may hide or
+  remove content and may block a violating participant for the session);
+- Q&A likes and reports. Like/report actions are deduplicated per
+  participant and question on the host; reports are visible only in the
+  host's moderation view, never in audience or OBS snapshots;
+- raffle entry (a single registration per participant per raffle). The
+  entrant roster and the host's exclusion list are visible only in the host's
+  desktop view; other audience members and OBS see only the entrant count
+  and, after a draw, winners' public display names (nickname, or a short
+  `觀眾-` label derived from the participant identifier), never winners'
+  internal participant identifiers;
+- reaction and community-goal taps (counts only).
+
+Data-handling properties of these features, as implemented:
+
+- **Host moderation view is local.** Pending/hidden word-cloud submissions,
+  pending/hidden Q&A questions (including their author identifiers and
+  nicknames), reports, the raffle entrant roster and exclusion list, and the
+  session block list are processed and displayed only on the host's computer.
+  They are held in memory only: interaction state is not written to the
+  local database, and stopping the service or resetting the session discards
+  it. No audience text content is permanently stored by the application.
+- **Audience and OBS receive filtered snapshots.** Before any snapshot
+  leaves the host, the host application strips host-only and
+  not-yet-revealed data (unapproved text, author identifiers on approved
+  Q&A, reports, entrants/exclusions, winner participant identifiers, blocked
+  identifiers, unrevealed answers and hidden tallies). Each audience member
+  additionally receives only their own per-participant state (their own
+  submission, pending own items, liked/reported markers, raffle entry/win
+  status, and their own blocked flag) in snapshots addressed to them.
+- **Quick Tunnel path.** In Quick mode the interaction WebSocket travels
+  audience browser → Cloudflare edge → tunnel → host application, exactly
+  like the light-stick audience traffic described below; Cloudflare
+  therefore processes the same connection metadata for interaction traffic.
+- **VPS Relay path.** In relay modes the interaction messages and the
+  audience-filtered snapshots travel through the relay node(s) described
+  below. Relays keep the latest audience snapshot in memory (with
+  per-participant snapshots addressed only to the named client), and the two
+  relay nodes copy the audience-filtered snapshot between themselves over a
+  signed internal channel so audience members on either node stay in sync.
+  The relay re-applies the same filtering before caching or forwarding, so
+  host-only moderation fields do not reach other audience members, the other
+  relay node, OBS, or a reconnecting audience member's cached snapshot.
+  Interaction content is not written to disk by the relay application.
+- **OBS layer.** The local OBS interaction page (`127.0.0.1:3002`) receives
+  only the filtered public snapshots above: approved aggregated words,
+  approved Q&A (without authors or reports), vote/prediction results when
+  public, and raffle winner display names. It receives no pending content,
+  no entrant roster, and no blocked list. It accepts no input.
 
 ### Session tokens
 
@@ -187,6 +273,11 @@ live:
 - WebRTC signaling messages (offers, answers, ICE candidates, fallback
   notices) forwarded between audience members and the host during P2P
   negotiation;
+- live-interaction audience messages forwarded to the host and the latest
+  audience-filtered interaction snapshot (in memory only; see the
+  live-interaction section). Pending word-cloud/Q&A content is never cached
+  or broadcast by the relay, and per-participant snapshots are delivered
+  only to the addressed client;
 - the host's custom light-stick image (up to 3 MB) while the session is
   live, so audience members can download it.
 
@@ -335,6 +426,14 @@ by the application or the web pages it serves.
   seconds after heartbeats stop.
 - **Host live state:** held only in memory and discarded when the service
   stops or devices expire.
+- **Live-interaction state (2.1.0, in development):** submissions, pending
+  word-cloud/Q&A text, likes/reports, raffle entrants, blocks, and scores are
+  held in memory on the host (and, for the latest filtered snapshot, on relay
+  nodes while a session is live) and discarded when the service stops or the
+  session is reset. The application does not permanently store audience text
+  content; the only copies are the audience member's own browser
+  `sessionStorage` entries (nickname, identifiers, tokens) on their device,
+  discarded when the tab/browser closes.
 - **Relay servers:** sessions are in memory only, with default expiry of 12
   hours, idle cleanup after about 2 hours, and unclaimed-session cleanup
   after about 5 minutes; restarting a relay discards everything. Operator

@@ -1,5 +1,5 @@
-//! Server-side validation for live-interaction messages (2.1.0 phase 2:
-//! quiz / vote / prediction transport support).
+//! Server-side validation for live-interaction messages (2.1.0 phases 2+3:
+//! quiz / vote / prediction, word cloud / Q&A / raffle transport support).
 //!
 //! The relay is a transport + latest-snapshot cache only. Activity rules,
 //! answer judging, scoring and tally visibility belong to the host's
@@ -16,13 +16,18 @@
 
 use fi_protocol::{
     InteractionAction, InteractionActivityKind, InteractionActivityStatus,
-    InteractionClientMessage, InteractionHostMessage, InteractionSnapshot,
+    InteractionClientMessage, InteractionHostMessage, InteractionSnapshot, QaQuestionStatus,
     INTERACTION_ACCEPTED_ANSWERS_MAX, INTERACTION_ACTIVITY_ID_MAX_CHARS,
-    INTERACTION_DURATION_SECS_MAX, INTERACTION_DURATION_SECS_MIN, INTERACTION_GOAL_MAX_STEP,
-    INTERACTION_NICKNAME_MAX_CHARS, INTERACTION_OPTIONS_MAX, INTERACTION_OPTION_ID_MAX_CHARS,
-    INTERACTION_OPTION_LABEL_MAX_CHARS, INTERACTION_PARTICIPANTS_MAX, INTERACTION_PROMPT_MAX_CHARS,
-    INTERACTION_PROTOCOL_VERSION, INTERACTION_QUIZ_QUESTIONS_MAX, INTERACTION_REQUEST_ID_MAX_CHARS,
-    INTERACTION_TEXT_MAX_CHARS, INTERACTION_TITLE_MAX_CHARS,
+    INTERACTION_DURATION_SECS_MAX, INTERACTION_DURATION_SECS_MIN, INTERACTION_ENTRY_ID_MAX_CHARS,
+    INTERACTION_GOAL_MAX_STEP, INTERACTION_NICKNAME_MAX_CHARS, INTERACTION_OPTIONS_MAX,
+    INTERACTION_OPTION_ID_MAX_CHARS, INTERACTION_OPTION_LABEL_MAX_CHARS,
+    INTERACTION_PARTICIPANTS_MAX, INTERACTION_PROMPT_MAX_CHARS, INTERACTION_PROTOCOL_VERSION,
+    INTERACTION_QA_AUDIENCE_QUESTIONS_MAX, INTERACTION_QA_QUESTIONS_MAX,
+    INTERACTION_QA_TEXT_MAX_CHARS, INTERACTION_QUIZ_QUESTIONS_MAX, INTERACTION_RAFFLE_EXCLUDED_MAX,
+    INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX, INTERACTION_RAFFLE_WINNERS_TOTAL_MAX,
+    INTERACTION_REQUEST_ID_MAX_CHARS, INTERACTION_TEXT_MAX_CHARS, INTERACTION_TITLE_MAX_CHARS,
+    INTERACTION_WORD_CLOUD_AUDIENCE_ENTRIES_MAX, INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX,
+    INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS,
 };
 use std::collections::HashSet;
 
@@ -41,6 +46,25 @@ fn bounded_id(s: &str, max: usize) -> bool {
 
 fn bounded_text(s: &str, max: usize) -> bool {
     chars(s) <= max
+}
+
+/// Entry ids (Q&A question ids, word-cloud submission ids) mirror the
+/// host core's `validate_entry_id`: trimmed, non-empty, within
+/// `INTERACTION_ENTRY_ID_MAX_CHARS`, no whitespace or control chars.
+fn bounded_entry_id(s: &str) -> bool {
+    let id = s.trim();
+    !id.is_empty()
+        && chars(id) <= INTERACTION_ENTRY_ID_MAX_CHARS
+        && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Audience free text (word cloud / Q&A) mirrors the host core's
+/// `validate_audience_text` structural rules: non-empty after trim,
+/// within the module limit, no non-whitespace control characters.
+fn bounded_audience_text(s: &str, max: usize) -> bool {
+    !s.trim().is_empty()
+        && chars(s) <= max
+        && !s.chars().any(|c| c.is_control() && !c.is_whitespace())
 }
 
 /// Validate an audience -> host interaction message. Identity is NOT
@@ -88,6 +112,19 @@ pub fn validate_client_message(message: &InteractionClientMessage) -> bool {
                 InteractionAction::Text { text } => {
                     !text.trim().is_empty() && bounded_text(text, INTERACTION_TEXT_MAX_CHARS)
                 }
+                // Phase 3: word cloud / Q&A text uses the module limits
+                // from fi-protocol (not the generic text limit); like /
+                // report carry an entry id with the core's id rules.
+                // Whether the activity is open, the question is public,
+                // or the participant is blocked is the host core's call.
+                InteractionAction::WordCloudSubmit { text } => {
+                    bounded_audience_text(text, INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS)
+                }
+                InteractionAction::QaAsk { text } => {
+                    bounded_audience_text(text, INTERACTION_QA_TEXT_MAX_CHARS)
+                }
+                InteractionAction::QaLike { question_id }
+                | InteractionAction::QaReport { question_id } => bounded_entry_id(question_id),
             }
         }
     }
@@ -120,6 +157,14 @@ pub fn validate_snapshot(snapshot: &InteractionSnapshot) -> bool {
                 return false;
             }
         }
+    }
+    if snapshot.blocked_participant_ids.len() > INTERACTION_PARTICIPANTS_MAX
+        || snapshot
+            .blocked_participant_ids
+            .iter()
+            .any(|id| !bounded_id(id, INTERACTION_ACTIVITY_ID_MAX_CHARS))
+    {
+        return false;
     }
     if let Some(activity) = &snapshot.primary_activity {
         if !bounded_id(&activity.id, INTERACTION_ACTIVITY_ID_MAX_CHARS)
@@ -208,6 +253,101 @@ pub fn validate_snapshot(snapshot: &InteractionSnapshot) -> bool {
                 return false;
             }
         }
+        // Phase 3 structural bounds. The honest host sends the audience
+        // view (entries capped at 50, approved Q&A capped at 20,
+        // entrants/excluded already cleared), so these maxima are the
+        // host-side structural limits; `sanitize_snapshot` then applies
+        // the audience caps exactly like the core filter. Anything
+        // beyond them is rejected whole and never replaces the cached
+        // valid snapshot.
+        if activity.word_cloud_entries.len() > INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX
+            || activity.word_cloud_submissions.len() > INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX
+            || activity.qa_questions.len() > INTERACTION_QA_QUESTIONS_MAX
+            || activity.raffle_entrants.len() > INTERACTION_PARTICIPANTS_MAX
+            || activity.excluded_participant_ids.len() > INTERACTION_RAFFLE_EXCLUDED_MAX
+            || activity.winners.len() > INTERACTION_RAFFLE_WINNERS_TOTAL_MAX
+            || activity.winner_count > INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX
+            || activity.entrant_count > INTERACTION_PARTICIPANTS_MAX as u64
+        {
+            return false;
+        }
+        for entry in &activity.word_cloud_entries {
+            if entry.text.trim().is_empty()
+                || !bounded_text(&entry.text, INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS)
+                || entry.count == 0
+                || entry.count > INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX as u64
+            {
+                return false;
+            }
+        }
+        for sub in &activity.word_cloud_submissions {
+            if !bounded_entry_id(&sub.id)
+                || sub.text.trim().is_empty()
+                || !bounded_text(&sub.text, INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS)
+                || !bounded_id(&sub.participant_id, INTERACTION_ACTIVITY_ID_MAX_CHARS)
+                || sub
+                    .nickname
+                    .as_deref()
+                    .map(|n| !bounded_text(n, INTERACTION_NICKNAME_MAX_CHARS))
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        let mut qa_ids = HashSet::new();
+        for q in &activity.qa_questions {
+            if !bounded_entry_id(&q.id)
+                || !qa_ids.insert(q.id.as_str())
+                || q.text.trim().is_empty()
+                || !bounded_text(&q.text, INTERACTION_QA_TEXT_MAX_CHARS)
+                || q.participant_id
+                    .as_deref()
+                    .map(|p| !bounded_id(p, INTERACTION_ACTIVITY_ID_MAX_CHARS))
+                    .unwrap_or(false)
+                || q.nickname
+                    .as_deref()
+                    .map(|n| !bounded_text(n, INTERACTION_NICKNAME_MAX_CHARS))
+                    .unwrap_or(false)
+                || q.like_count > INTERACTION_PARTICIPANTS_MAX as u64
+                || q.report_count > INTERACTION_PARTICIPANTS_MAX as u64
+                || q.reports.len() > INTERACTION_PARTICIPANTS_MAX
+                || q.reports
+                    .iter()
+                    .any(|r| !bounded_id(&r.participant_id, INTERACTION_ACTIVITY_ID_MAX_CHARS))
+            {
+                return false;
+            }
+        }
+        for winner in &activity.winners {
+            if winner.display_name.trim().is_empty()
+                || !bounded_text(&winner.display_name, INTERACTION_NICKNAME_MAX_CHARS)
+                || winner
+                    .participant_id
+                    .as_deref()
+                    .map(|p| !bounded_id(p, INTERACTION_ACTIVITY_ID_MAX_CHARS))
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        for entrant in &activity.raffle_entrants {
+            if !bounded_id(&entrant.participant_id, INTERACTION_ACTIVITY_ID_MAX_CHARS)
+                || entrant
+                    .nickname
+                    .as_deref()
+                    .map(|n| !bounded_text(n, INTERACTION_NICKNAME_MAX_CHARS))
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+        if activity
+            .excluded_participant_ids
+            .iter()
+            .any(|id| !bounded_id(id, INTERACTION_ACTIVITY_ID_MAX_CHARS))
+        {
+            return false;
+        }
         if let Some(ended_at) = activity.ended_at {
             if ended_at < activity.created_at {
                 return false;
@@ -226,6 +366,16 @@ pub fn validate_snapshot(snapshot: &InteractionSnapshot) -> bool {
                 .as_deref()
                 .map(|id| !bounded_id(id, INTERACTION_OPTION_ID_MAX_CHARS))
                 .unwrap_or(false)
+            || viewer.asked_question_ids.len() > INTERACTION_QA_QUESTIONS_MAX
+            || viewer.liked_question_ids.len() > INTERACTION_QA_QUESTIONS_MAX
+            || viewer.reported_question_ids.len() > INTERACTION_QA_QUESTIONS_MAX
+            || viewer
+                .asked_question_ids
+                .iter()
+                .chain(viewer.liked_question_ids.iter())
+                .chain(viewer.reported_question_ids.iter())
+                .any(|id| !bounded_entry_id(id))
+            || viewer.text_submission_count > INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX as u64
         {
             return false;
         }
@@ -237,10 +387,14 @@ pub fn validate_snapshot(snapshot: &InteractionSnapshot) -> bool {
 /// broadcast, synced to a peer, or delivered targeted. Mirrors
 /// `audience_filter` in the host core: quiz configuration and
 /// not-yet-revealed answers/tallies never leave through the relay,
-/// hidden vote results stay hidden, and broadcast snapshots carry no
-/// per-participant state. `target_participant` is the addressed
-/// client for targeted frames; a `viewer` naming anyone else is
-/// stripped rather than delivered to the wrong participant.
+/// hidden vote results stay hidden, broadcast snapshots carry no
+/// per-participant state, blocked ids are always cleared, and phase-3
+/// host-only data (raw word submissions, unapproved Q&A, report data,
+/// raffle entrants/excluded ids, winner participant ids) never leaves.
+/// `target_participant` is the addressed client for targeted frames;
+/// a `viewer` naming anyone else is stripped rather than delivered to
+/// the wrong participant, while the target's own viewer (including its
+/// `blocked` flag) is preserved.
 pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant: Option<&str>) {
     match target_participant {
         None => snapshot.viewer = None,
@@ -255,13 +409,30 @@ pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant:
             }
         }
     }
+    // Blocked ids are host-only moderation state in every view
+    // (mirrors `audience_snapshot` in the core, which targeted
+    // snapshots inherit before their own viewer is attached).
+    snapshot.blocked_participant_ids.clear();
     if let Some(activity) = &mut snapshot.primary_activity {
         // Full quiz configuration is host-only in every view the relay
         // may carry.
         activity.questions.clear();
+        // Phase-3 host-only fields are cleared unconditionally so a
+        // buggy/mistaken host publishing the full view (or a hostile
+        // host smuggling them onto another activity kind) cannot leak
+        // them through cache, broadcast, peer sync or targeted frames.
+        activity.word_cloud_submissions.clear();
+        activity.raffle_entrants.clear();
+        activity.excluded_participant_ids.clear();
+        for winner in activity.winners.iter_mut() {
+            winner.participant_id = None;
+        }
         let revealed = activity.revealed_at.is_some();
         match activity.kind {
             InteractionActivityKind::Quiz => {
+                activity.qa_questions.clear();
+                activity.word_cloud_entries.clear();
+                activity.winners.clear();
                 if !revealed {
                     activity.tallies.clear();
                     activity.correct_count = None;
@@ -272,6 +443,9 @@ pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant:
                 }
             }
             InteractionActivityKind::Vote => {
+                activity.qa_questions.clear();
+                activity.word_cloud_entries.clear();
+                activity.winners.clear();
                 activity.accepted_answers.clear();
                 activity.correct_option_id = None;
                 activity.correct_text = None;
@@ -284,6 +458,9 @@ pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant:
                 }
             }
             InteractionActivityKind::Prediction => {
+                activity.qa_questions.clear();
+                activity.word_cloud_entries.clear();
+                activity.winners.clear();
                 activity.accepted_answers.clear();
                 activity.correct_text = None;
                 activity.song_title = None;
@@ -293,7 +470,74 @@ pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant:
                     activity.correct_option_id = None;
                 }
             }
+            InteractionActivityKind::WordCloud => {
+                activity.qa_questions.clear();
+                activity.winners.clear();
+                activity.accepted_answers.clear();
+                activity.correct_option_id = None;
+                activity.correct_text = None;
+                activity.song_title = None;
+                // Mirror the core: public submitted count is the
+                // approved total, entries capped for the audience.
+                activity.submitted_count = activity
+                    .word_cloud_entries
+                    .iter()
+                    .map(|e| e.count)
+                    .sum::<u64>();
+                activity
+                    .word_cloud_entries
+                    .truncate(INTERACTION_WORD_CLOUD_AUDIENCE_ENTRIES_MAX);
+            }
+            InteractionActivityKind::Qa => {
+                activity.word_cloud_entries.clear();
+                activity.winners.clear();
+                activity.accepted_answers.clear();
+                activity.correct_option_id = None;
+                activity.correct_text = None;
+                activity.song_title = None;
+                // Mirror the core: only approved questions, stripped of
+                // author/report data, pinned first then newest first.
+                let approved_total = activity
+                    .qa_questions
+                    .iter()
+                    .filter(|q| q.status == QaQuestionStatus::Approved)
+                    .count() as u64;
+                activity.submitted_count = approved_total;
+                let mut approved: Vec<_> = activity
+                    .qa_questions
+                    .drain(..)
+                    .filter(|q| q.status == QaQuestionStatus::Approved)
+                    .map(|mut q| {
+                        q.participant_id = None;
+                        q.nickname = None;
+                        q.reports.clear();
+                        q.report_count = 0;
+                        q
+                    })
+                    .collect();
+                approved.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| b.created_at.cmp(&a.created_at))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                approved.truncate(INTERACTION_QA_AUDIENCE_QUESTIONS_MAX);
+                activity.qa_questions = approved;
+            }
+            InteractionActivityKind::Raffle => {
+                activity.qa_questions.clear();
+                activity.word_cloud_entries.clear();
+                activity.accepted_answers.clear();
+                activity.correct_option_id = None;
+                activity.correct_text = None;
+                activity.song_title = None;
+                // Entrants/excluded already cleared above; winners keep
+                // only their public display name (participantId stripped).
+            }
             _ => {
+                activity.qa_questions.clear();
+                activity.word_cloud_entries.clear();
+                activity.winners.clear();
                 activity.accepted_answers.clear();
                 activity.correct_option_id = None;
                 activity.correct_text = None;
@@ -525,6 +769,439 @@ mod tests {
             },
         };
         assert!(!validate_client_message(&dup));
+    }
+
+    fn phase3_snap(kind: InteractionActivityKind) -> InteractionSnapshot {
+        let mut snap = quiz_snapshot();
+        snap.primary_activity.as_mut().unwrap().kind = kind;
+        snap
+    }
+
+    fn action(msg_action: InteractionAction) -> InteractionClientMessage {
+        InteractionClientMessage::Action {
+            activity_id: "act-1".into(),
+            request_id: "r-1".into(),
+            action: msg_action,
+        }
+    }
+
+    #[test]
+    fn phase3_client_actions_are_validated() {
+        assert!(validate_client_message(&action(
+            InteractionAction::WordCloudSubmit {
+                text: "喜歡".into()
+            }
+        )));
+        assert!(validate_client_message(&action(InteractionAction::QaAsk {
+            text: "x".repeat(INTERACTION_QA_TEXT_MAX_CHARS),
+        })));
+        assert!(validate_client_message(&action(
+            InteractionAction::QaLike {
+                question_id: "q12".into(),
+            }
+        )));
+        assert!(validate_client_message(&action(
+            InteractionAction::QaReport {
+                question_id: "q12".into(),
+            }
+        )));
+        assert!(validate_client_message(&action(
+            InteractionAction::RaffleEnter
+        )));
+
+        // Empty / whitespace-only / oversized / control text rejected.
+        for bad in [
+            InteractionAction::WordCloudSubmit { text: "   ".into() },
+            InteractionAction::WordCloudSubmit {
+                text: "x".repeat(INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS + 1),
+            },
+            InteractionAction::WordCloudSubmit {
+                text: "a\u{0001}b".into(),
+            },
+            InteractionAction::QaAsk {
+                text: String::new(),
+            },
+            InteractionAction::QaAsk {
+                text: "x".repeat(INTERACTION_QA_TEXT_MAX_CHARS + 1),
+            },
+        ] {
+            assert!(
+                !validate_client_message(&action(bad)),
+                "must reject invalid text action"
+            );
+        }
+        // Entry ids: empty, whitespace, control and oversized rejected.
+        for bad_id in [
+            "",
+            "a b",
+            "a\u{0001}b",
+            &"x".repeat(INTERACTION_ENTRY_ID_MAX_CHARS + 1),
+        ] {
+            assert!(!validate_client_message(&action(
+                InteractionAction::QaLike {
+                    question_id: bad_id.into(),
+                }
+            )));
+            assert!(!validate_client_message(&action(
+                InteractionAction::QaReport {
+                    question_id: bad_id.into(),
+                }
+            )));
+        }
+    }
+
+    #[test]
+    fn phase3_snapshot_bounds_are_enforced() {
+        // Word-cloud entry text too long / zero count.
+        let mut snap = phase3_snap(InteractionActivityKind::WordCloud);
+        snap.primary_activity.as_mut().unwrap().word_cloud_entries =
+            vec![fi_protocol::WordCloudEntryView {
+                text: "x".repeat(INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS + 1),
+                count: 1,
+            }];
+        assert!(!validate_snapshot(&snap), "oversized word entry");
+        snap.primary_activity.as_mut().unwrap().word_cloud_entries[0].text = "ok".into();
+        snap.primary_activity.as_mut().unwrap().word_cloud_entries[0].count = 0;
+        assert!(!validate_snapshot(&snap), "zero-count word entry");
+
+        // Duplicate Q&A id.
+        let qa = |id: &str| fi_protocol::QaQuestionView {
+            id: id.into(),
+            text: "問題".into(),
+            participant_id: None,
+            nickname: None,
+            status: fi_protocol::QaQuestionStatus::Approved,
+            pinned: false,
+            answered: false,
+            like_count: 0,
+            report_count: 0,
+            reports: Vec::new(),
+            created_at: 1,
+        };
+        let mut snap = phase3_snap(InteractionActivityKind::Qa);
+        snap.primary_activity.as_mut().unwrap().qa_questions = vec![qa("q1"), qa("q1")];
+        assert!(!validate_snapshot(&snap), "duplicate qa id");
+        snap.primary_activity.as_mut().unwrap().qa_questions.pop();
+        snap.primary_activity.as_mut().unwrap().qa_questions[0].text =
+            "x".repeat(INTERACTION_QA_TEXT_MAX_CHARS + 1);
+        assert!(!validate_snapshot(&snap), "oversized qa text");
+
+        // Raffle winners / excluded over the protocol maxima.
+        let mut snap = phase3_snap(InteractionActivityKind::Raffle);
+        snap.primary_activity.as_mut().unwrap().winners = (0..INTERACTION_RAFFLE_WINNERS_TOTAL_MAX
+            + 1)
+            .map(|_| fi_protocol::RaffleWinnerView {
+                participant_id: None,
+                display_name: "W".into(),
+            })
+            .collect();
+        assert!(!validate_snapshot(&snap), "too many winners");
+        let mut snap = phase3_snap(InteractionActivityKind::Raffle);
+        snap.primary_activity
+            .as_mut()
+            .unwrap()
+            .excluded_participant_ids = (0..INTERACTION_RAFFLE_EXCLUDED_MAX + 1)
+            .map(|i| format!("p{i}"))
+            .collect();
+        assert!(!validate_snapshot(&snap), "too many excluded");
+
+        // Blocked ids and viewer entry ids are bounded too.
+        let mut snap = phase3_snap(InteractionActivityKind::WordCloud);
+        snap.blocked_participant_ids = vec!["x".repeat(INTERACTION_ACTIVITY_ID_MAX_CHARS + 1)];
+        assert!(!validate_snapshot(&snap), "oversized blocked id");
+        let mut snap = quiz_snapshot();
+        snap.viewer = Some(fi_protocol::InteractionViewerState {
+            participant_id: "p1".into(),
+            submitted: false,
+            option_id: None,
+            option_ids: Vec::new(),
+            text_submitted: false,
+            correct: None,
+            points_earned: 0,
+            text_submission_count: 0,
+            asked_question_ids: vec!["a b".into()],
+            liked_question_ids: Vec::new(),
+            reported_question_ids: Vec::new(),
+            raffle_entered: false,
+            raffle_won: false,
+            blocked: false,
+        });
+        assert!(!validate_snapshot(&snap), "invalid viewer asked id");
+    }
+
+    #[test]
+    fn sanitize_word_cloud_strips_pending_and_recomputes_count() {
+        let mut snap = phase3_snap(InteractionActivityKind::WordCloud);
+        snap.blocked_participant_ids = vec!["p-blocked-secret".into()];
+        let activity = snap.primary_activity.as_mut().unwrap();
+        activity.word_cloud_entries = vec![
+            fi_protocol::WordCloudEntryView {
+                text: "喜歡".into(),
+                count: 2,
+            },
+            fi_protocol::WordCloudEntryView {
+                text: "開心".into(),
+                count: 1,
+            },
+        ];
+        activity.word_cloud_submissions = vec![
+            fi_protocol::WordCloudSubmissionView {
+                id: "w1".into(),
+                text: "PENDINGSECRET".into(),
+                participant_id: "p-author-secret".into(),
+                nickname: Some("作者暱稱".into()),
+                status: fi_protocol::WordCloudSubmissionStatus::Pending,
+                created_at: 1,
+            },
+            fi_protocol::WordCloudSubmissionView {
+                id: "w2".into(),
+                text: "HIDDENSECRET".into(),
+                participant_id: "p-author-secret".into(),
+                nickname: None,
+                status: fi_protocol::WordCloudSubmissionStatus::Hidden,
+                created_at: 2,
+            },
+        ];
+        activity.submitted_count = 99;
+        assert!(validate_snapshot(&snap));
+        sanitize_snapshot(&mut snap, None);
+        let forwarded = serde_json::to_string(&snap).unwrap();
+        for secret in [
+            "PENDINGSECRET",
+            "HIDDENSECRET",
+            "p-author-secret",
+            "p-blocked-secret",
+        ] {
+            assert!(!forwarded.contains(secret), "leaked {secret}: {forwarded}");
+        }
+        assert!(forwarded.contains("喜歡"), "{forwarded}");
+        assert!(snap.blocked_participant_ids.is_empty());
+        let activity = snap.primary_activity.as_ref().unwrap();
+        assert!(activity.word_cloud_submissions.is_empty());
+        assert_eq!(activity.word_cloud_entries.len(), 2);
+        assert_eq!(activity.submitted_count, 3, "approved total, not raw total");
+
+        // Audience cap: 60 approved entries validate structurally but
+        // sanitize truncates to the audience maximum while keeping the
+        // approved total as the public count (mirrors the core).
+        snap.primary_activity.as_mut().unwrap().word_cloud_entries = (0..60)
+            .map(|i| fi_protocol::WordCloudEntryView {
+                text: format!("w{i}"),
+                count: 1,
+            })
+            .collect();
+        sanitize_snapshot(&mut snap, None);
+        let activity = snap.primary_activity.as_ref().unwrap();
+        assert_eq!(
+            activity.word_cloud_entries.len(),
+            INTERACTION_WORD_CLOUD_AUDIENCE_ENTRIES_MAX
+        );
+        assert_eq!(activity.submitted_count, 60);
+    }
+
+    #[test]
+    fn sanitize_qa_keeps_only_approved_stripped() {
+        let mut snap = phase3_snap(InteractionActivityKind::Qa);
+        let qa = |id: &str,
+                  text: &str,
+                  status: fi_protocol::QaQuestionStatus,
+                  pinned: bool,
+                  created_at: u64| fi_protocol::QaQuestionView {
+            id: id.into(),
+            text: text.into(),
+            participant_id: Some("p-author-secret".into()),
+            nickname: Some("作者暱稱secret".into()),
+            status,
+            pinned,
+            answered: false,
+            like_count: 2,
+            report_count: 1,
+            reports: vec![fi_protocol::QaReportView {
+                participant_id: "p-reporter-secret".into(),
+                created_at: 3,
+            }],
+            created_at,
+        };
+        snap.primary_activity.as_mut().unwrap().qa_questions = vec![
+            qa(
+                "q1",
+                "公開問題",
+                fi_protocol::QaQuestionStatus::Approved,
+                false,
+                100,
+            ),
+            qa(
+                "q2",
+                "PENDINGSECRET",
+                fi_protocol::QaQuestionStatus::Pending,
+                false,
+                200,
+            ),
+            qa(
+                "q3",
+                "HIDDENSECRET",
+                fi_protocol::QaQuestionStatus::Hidden,
+                false,
+                300,
+            ),
+            qa(
+                "q4",
+                "置頂問題",
+                fi_protocol::QaQuestionStatus::Approved,
+                true,
+                50,
+            ),
+        ];
+        assert!(validate_snapshot(&snap));
+        sanitize_snapshot(&mut snap, None);
+        let forwarded = serde_json::to_string(&snap).unwrap();
+        for secret in [
+            "PENDINGSECRET",
+            "HIDDENSECRET",
+            "p-author-secret",
+            "作者暱稱secret",
+            "p-reporter-secret",
+            "reportCount",
+        ] {
+            assert!(!forwarded.contains(secret), "leaked {secret}: {forwarded}");
+        }
+        assert!(forwarded.contains("公開問題"), "{forwarded}");
+        assert!(forwarded.contains("置頂問題"), "{forwarded}");
+        let activity = snap.primary_activity.as_ref().unwrap();
+        assert_eq!(activity.submitted_count, 2);
+        assert_eq!(activity.qa_questions.len(), 2);
+        assert_eq!(activity.qa_questions[0].id, "q4", "pinned first");
+        assert_eq!(activity.qa_questions[1].id, "q1");
+        for q in &activity.qa_questions {
+            assert!(q.participant_id.is_none() && q.nickname.is_none());
+            assert!(q.reports.is_empty() && q.report_count == 0);
+            assert_eq!(q.like_count, 2, "public like count preserved");
+        }
+    }
+
+    #[test]
+    fn sanitize_raffle_strips_entrants_excluded_and_winner_ids() {
+        let mut snap = phase3_snap(InteractionActivityKind::Raffle);
+        snap.blocked_participant_ids = vec!["p-blocked-secret".into()];
+        let activity = snap.primary_activity.as_mut().unwrap();
+        activity.raffle_entrants = vec![fi_protocol::RaffleEntrantView {
+            participant_id: "p-entrant-secret".into(),
+            nickname: Some("參加者暱稱".into()),
+            excluded: false,
+        }];
+        activity.excluded_participant_ids = vec!["p-excluded-secret".into()];
+        activity.winners = vec![fi_protocol::RaffleWinnerView {
+            participant_id: Some("p-winner-secret".into()),
+            display_name: "WinnerName".into(),
+        }];
+        activity.winner_count = 1;
+        activity.entrant_count = 5;
+        assert!(validate_snapshot(&snap));
+        sanitize_snapshot(&mut snap, None);
+        let forwarded = serde_json::to_string(&snap).unwrap();
+        for secret in [
+            "p-entrant-secret",
+            "參加者暱稱",
+            "p-excluded-secret",
+            "p-winner-secret",
+            "p-blocked-secret",
+        ] {
+            assert!(!forwarded.contains(secret), "leaked {secret}: {forwarded}");
+        }
+        assert!(forwarded.contains("WinnerName"), "{forwarded}");
+        let activity = snap.primary_activity.as_ref().unwrap();
+        assert!(activity.raffle_entrants.is_empty());
+        assert!(activity.excluded_participant_ids.is_empty());
+        assert_eq!(activity.winners.len(), 1);
+        assert!(activity.winners[0].participant_id.is_none());
+        assert_eq!(activity.winners[0].display_name, "WinnerName");
+        assert_eq!(activity.entrant_count, 5, "public entrant count preserved");
+    }
+
+    #[test]
+    fn sanitize_targeted_keeps_only_own_viewer() {
+        let make = || {
+            let mut snap = phase3_snap(InteractionActivityKind::Qa);
+            snap.blocked_participant_ids = vec!["p-other".into()];
+            snap.viewer = Some(fi_protocol::InteractionViewerState {
+                participant_id: "p1".into(),
+                submitted: true,
+                option_id: None,
+                option_ids: Vec::new(),
+                text_submitted: true,
+                correct: None,
+                points_earned: 0,
+                text_submission_count: 1,
+                asked_question_ids: vec!["q1".into()],
+                liked_question_ids: vec!["q2".into()],
+                reported_question_ids: Vec::new(),
+                raffle_entered: false,
+                raffle_won: false,
+                blocked: true,
+            });
+            snap
+        };
+        // Own targeted frame: viewer (incl. own blocked flag) preserved,
+        // host blocked list still cleared.
+        let mut snap = make();
+        sanitize_snapshot(&mut snap, Some("p1"));
+        let viewer = snap.viewer.as_ref().expect("own viewer preserved");
+        assert_eq!(viewer.asked_question_ids, ["q1"]);
+        assert!(viewer.blocked, "own blocked flag preserved");
+        assert!(snap.blocked_participant_ids.is_empty());
+
+        // Another participant's frame and broadcast: viewer stripped.
+        let mut snap = make();
+        sanitize_snapshot(&mut snap, Some("p2"));
+        assert!(snap.viewer.is_none());
+        let mut snap = make();
+        sanitize_snapshot(&mut snap, None);
+        assert!(snap.viewer.is_none());
+        assert!(snap.blocked_participant_ids.is_empty());
+    }
+
+    #[test]
+    fn sanitize_cross_kind_host_fields_do_not_leak() {
+        // A hostile/buggy host smuggling phase-3 host fields onto a quiz
+        // activity must not leak them either.
+        let mut snap = phase3_snap(InteractionActivityKind::Quiz);
+        let activity = snap.primary_activity.as_mut().unwrap();
+        activity.word_cloud_submissions = vec![fi_protocol::WordCloudSubmissionView {
+            id: "w1".into(),
+            text: "SMUGGLEDWORD".into(),
+            participant_id: "p-secret".into(),
+            nickname: None,
+            status: fi_protocol::WordCloudSubmissionStatus::Pending,
+            created_at: 1,
+        }];
+        activity.qa_questions = vec![fi_protocol::QaQuestionView {
+            id: "q1".into(),
+            text: "SMUGGLEDQA".into(),
+            participant_id: Some("p-secret".into()),
+            nickname: None,
+            status: fi_protocol::QaQuestionStatus::Pending,
+            pinned: false,
+            answered: false,
+            like_count: 0,
+            report_count: 0,
+            reports: Vec::new(),
+            created_at: 1,
+        }];
+        activity.raffle_entrants = vec![fi_protocol::RaffleEntrantView {
+            participant_id: "p-secret".into(),
+            nickname: None,
+            excluded: false,
+        }];
+        activity.winners = vec![fi_protocol::RaffleWinnerView {
+            participant_id: Some("p-secret".into()),
+            display_name: "SMUGGLEDWINNER".into(),
+        }];
+        assert!(validate_snapshot(&snap));
+        sanitize_snapshot(&mut snap, None);
+        let forwarded = serde_json::to_string(&snap).unwrap();
+        for secret in ["SMUGGLEDWORD", "SMUGGLEDQA", "SMUGGLEDWINNER", "p-secret"] {
+            assert!(!forwarded.contains(secret), "leaked {secret}: {forwarded}");
+        }
     }
 
     #[test]

@@ -685,6 +685,10 @@
 
   function onActivitySubmit(event) {
     event.preventDefault()
+    // Never submit an unfinished IME composition as an answer.
+    if (state.imeComposing) {
+      return
+    }
     if (state.pendingSubmit) {
       return
     }
@@ -1552,7 +1556,8 @@
     nicknameInput.value = storageGet(NICKNAME_KEY) || ''
     nicknameSave.addEventListener('click', saveNickname)
     nicknameInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
+      // IME-safe Enter: never save while a composition is ongoing.
+      if (event.key === 'Enter' && !event.isComposing && !state.imeComposing) {
         event.preventDefault()
         saveNickname()
       }
@@ -1603,13 +1608,15 @@
     wordCloudSubmit.addEventListener('click', submitWordCloud)
     qaSubmitButton.addEventListener('click', submitQaAsk)
     raffleEnterButton.addEventListener('click', submitRaffleEnter)
-    for (const input of [wordCloudInput, qaInput]) {
+    for (const input of [wordCloudInput, qaInput, nicknameInput, textAnswerInput]) {
       input.addEventListener('compositionstart', () => {
         state.imeComposing = true
       })
       input.addEventListener('compositionend', () => {
         state.imeComposing = false
       })
+    }
+    for (const input of [wordCloudInput, qaInput]) {
       input.addEventListener('keydown', (event) => {
         // IME-safe Enter: never submit while a composition is ongoing.
         if (event.key === 'Enter' && !state.imeComposing && !event.isComposing) {

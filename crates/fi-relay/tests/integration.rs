@@ -1223,3 +1223,335 @@ async fn two_node_interaction_phase2_quiz_cross_node_and_epoch_fencing() {
         7
     );
 }
+
+// ---------- 2.1.0 phase 3: word-cloud/Q&A/raffle over two nodes ----------
+//
+// Host is connected to node 18841 ONLY; audience B is sharded on node
+// 18842. A host snapshot carrying the FULL host view (pending/hidden
+// word submissions, blocked ids, another participant's viewer, smuggled
+// Q&A/raffle fields) must reach B only in its audience form — via local
+// broadcast, internal peer sync, the peer's cache on reconnect, and
+// targeted frames — while legitimate phase-3 actions (word_cloud_submit,
+// raffle_enter) still cross nodes and oversized actions are rejected at
+// the relay before reaching the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_node_interaction_phase3_host_data_never_leaks() {
+    let _n2 = spawn_node(
+        18842,
+        "node-phase3-2",
+        "http://127.0.0.1:18841",
+        "http://127.0.0.1:18842",
+    );
+    let _n1 = spawn_node(
+        18841,
+        "node-phase3-1",
+        "http://127.0.0.1:18842",
+        "http://127.0.0.1:18841",
+    );
+    wait_health(18841).await;
+    wait_health(18842).await;
+    let http = reqwest::Client::new();
+
+    let created = create_session(&http, 18841, "phase3-fullview-1").await;
+    let session_id = created["session"]["id"].as_str().unwrap().to_string();
+    let host_token = created["hostToken"].as_str().unwrap().to_string();
+    let join_token = join_token_of(created["joinUrl"].as_str().unwrap());
+
+    let (mut host, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18841/signal?v=1&role=host&session={session_id}&token={host_token}&epoch=1"
+    ))
+    .await
+    .expect("host ws");
+    assert_eq!(next_json(&mut host, 5).await["type"], "welcome");
+
+    let conn_b: serde_json::Value = connect(&http, 18842, &session_id, &join_token, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cid_b = conn_b["clientId"].as_str().unwrap().to_string();
+    let cred_b = conn_b["credential"].as_str().unwrap().to_string();
+    let (mut client_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18842/signal?v=1&role=client&session={session_id}&cid={cid_b}&credential={cred_b}"
+    ))
+    .await
+    .expect("client B ws");
+    assert_eq!(next_json(&mut client_b, 5).await["type"], "welcome");
+    assert_eq!(
+        next_json(&mut client_b, 5).await["message"]["type"],
+        "welcome"
+    );
+
+    let word_cloud_snapshot = |rev: u64| {
+        serde_json::json!({
+            "type": "interaction-broadcast",
+            "snapshot": {
+                "protocolVersion": 1,
+                "revision": rev,
+                "updatedAt": 3000 + rev,
+                "primaryActivity": {
+                    "id": "wc-1",
+                    "kind": "word-cloud",
+                    "status": "open",
+                    "title": "文字雲",
+                    "options": [],
+                    "allowChange": false,
+                    "createdAt": 3000,
+                    "updatedAt": 3000 + rev,
+                    "testCount": 0,
+                    "submittedCount": 99,
+                    "wordCloudEntries": [{"text": "喜歡", "count": 2}],
+                    "wordCloudSubmissions": [
+                        {"id": "w1", "text": "PENDINGSECRET", "participantId": "p-author-secret", "nickname": "作者暱稱", "status": "pending", "createdAt": 1},
+                        {"id": "w2", "text": "HIDDENSECRET", "participantId": "p-author-secret", "status": "hidden", "createdAt": 2}
+                    ],
+                    "qaQuestions": [
+                        {"id": "q1", "text": "QASECRET", "participantId": "p-author-secret", "status": "pending", "likeCount": 0, "createdAt": 1}
+                    ],
+                    "raffleEntrants": [
+                        {"participantId": "p-entrant-secret"}
+                    ],
+                    "excludedParticipantIds": ["p-excluded-secret"],
+                    "winners": [
+                        {"participantId": "p-winner-secret", "displayName": "SMUGGLEDWINNER"}
+                    ]
+                },
+                "reactions": {"heart": 0, "clap": 0, "fire": 0, "laugh": 0},
+                "goal": {"current": 0, "target": 100},
+                "leaderboard": [],
+                "participantCount": 1,
+                "blockedParticipantIds": ["p-blocked-secret"],
+                "viewer": {"participantId": "someone-else-secret", "submitted": true}
+            }
+        })
+    };
+    const SECRETS: [&str; 10] = [
+        "PENDINGSECRET",
+        "HIDDENSECRET",
+        "p-author-secret",
+        "作者暱稱",
+        "QASECRET",
+        "p-entrant-secret",
+        "p-excluded-secret",
+        "p-winner-secret",
+        "p-blocked-secret",
+        "someone-else-secret",
+    ];
+
+    // Broadcast (and internal peer sync to B's node) carries only the
+    // audience view: pending/hidden words, authors, blocked ids,
+    // another viewer's state and smuggled fields never reach B.
+    host.send(Message::Text(word_cloud_snapshot(1).to_string().into()))
+        .await
+        .unwrap();
+    let got_b = next_json(&mut client_b, 5).await;
+    let got_b_wire = got_b.to_string();
+    assert_eq!(got_b["message"]["type"], "snapshot");
+    assert_eq!(got_b["message"]["snapshot"]["revision"], 1);
+    assert_eq!(
+        got_b["message"]["snapshot"]["primaryActivity"]["submittedCount"], 2,
+        "public count is the approved total: {got_b}"
+    );
+    assert_eq!(
+        got_b["message"]["snapshot"]["primaryActivity"]["wordCloudEntries"][0]["text"],
+        "喜歡"
+    );
+    assert!(
+        got_b["message"]["snapshot"].get("viewer").is_none(),
+        "broadcast must carry no viewer: {got_b}"
+    );
+    for secret in SECRETS {
+        assert!(
+            !got_b_wire.contains(secret),
+            "leaked {secret}: {got_b_wire}"
+        );
+    }
+
+    // A valid phase-3 action crosses nodes to the host, stamped with
+    // B's credential-bound clientId.
+    client_b
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": "wc-1",
+                    "requestId": "req-wc-1",
+                    "action": {"kind": "word_cloud_submit", "text": "晴天"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut forwarded = serde_json::Value::Null;
+    for _ in 0..10 {
+        let frame = next_json(&mut host, 5).await;
+        if frame["type"] == "interaction" {
+            forwarded = frame;
+            break;
+        }
+    }
+    assert_eq!(forwarded["clientId"], cid_b.as_str());
+    assert_eq!(forwarded["message"]["action"]["kind"], "word_cloud_submit");
+    assert_eq!(forwarded["message"]["action"]["text"], "晴天");
+
+    // An oversized Q&A ask is rejected at the relay and never reaches
+    // the host; the next valid action (raffle_enter) is what arrives.
+    client_b
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": "wc-1",
+                    "requestId": "req-qa-bad",
+                    "action": {"kind": "qa_ask", "text": "x".repeat(121)}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = next_json(&mut client_b, 5).await;
+    assert_eq!(rejected["message"]["type"], "rejected");
+    assert_eq!(rejected["message"]["code"], "invalid_input");
+    assert_eq!(rejected["message"]["requestId"], "req-qa-bad");
+
+    client_b
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": "wc-1",
+                    "requestId": "req-raffle-1",
+                    "action": {"kind": "raffle_enter"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut forwarded = serde_json::Value::Null;
+    for _ in 0..10 {
+        let frame = next_json(&mut host, 5).await;
+        if frame["type"] == "interaction" {
+            forwarded = frame;
+            break;
+        }
+    }
+    assert_eq!(
+        forwarded["message"]["action"]["kind"], "raffle_enter",
+        "invalid qa_ask must not reach the host first: {forwarded}"
+    );
+
+    // Targeted snapshot to B keeps B's own viewer (incl. own blocked
+    // flag) but still strips host-only data and the blocked list.
+    let targeted = |viewer_id: &str| {
+        serde_json::json!({
+            "type": "interaction",
+            "clientId": cid_b.as_str(),
+            "message": {
+                "type": "snapshot",
+                "snapshot": {
+                    "protocolVersion": 1,
+                    "revision": 1,
+                    "updatedAt": 3001,
+                    "primaryActivity": {
+                        "id": "wc-1",
+                        "kind": "word-cloud",
+                        "status": "open",
+                        "title": "文字雲",
+                        "options": [],
+                        "allowChange": false,
+                        "createdAt": 3000,
+                        "updatedAt": 3001,
+                        "testCount": 0,
+                        "submittedCount": 99,
+                        "wordCloudEntries": [{"text": "喜歡", "count": 2}],
+                        "wordCloudSubmissions": [
+                            {"id": "w1", "text": "PENDINGSECRET", "participantId": "p-author-secret", "status": "pending", "createdAt": 1}
+                        ]
+                    },
+                    "reactions": {"heart": 0, "clap": 0, "fire": 0, "laugh": 0},
+                    "goal": {"current": 0, "target": 100},
+                    "leaderboard": [],
+                    "participantCount": 1,
+                    "blockedParticipantIds": ["p-blocked-secret"],
+                    "viewer": {"participantId": viewer_id, "textSubmissionCount": 1, "blocked": true}
+                }
+            }
+        })
+    };
+    host.send(Message::Text(targeted(&cid_b).to_string().into()))
+        .await
+        .unwrap();
+    let own = next_json(&mut client_b, 5).await;
+    let own_wire = own.to_string();
+    assert_eq!(
+        own["message"]["snapshot"]["viewer"]["participantId"],
+        cid_b.as_str(),
+        "own viewer preserved: {own}"
+    );
+    assert_eq!(
+        own["message"]["snapshot"]["viewer"]["textSubmissionCount"],
+        1
+    );
+    assert_eq!(own["message"]["snapshot"]["viewer"]["blocked"], true);
+    for secret in ["PENDINGSECRET", "p-author-secret", "p-blocked-secret"] {
+        assert!(!own_wire.contains(secret), "leaked {secret}: {own_wire}");
+    }
+
+    // A targeted frame whose viewer names someone else is delivered
+    // with the viewer stripped, never to the wrong participant.
+    host.send(Message::Text(
+        targeted("someone-else-secret").to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let stripped = next_json(&mut client_b, 5).await;
+    assert!(
+        stripped["message"]["snapshot"].get("viewer").is_none(),
+        "foreign viewer must be stripped: {stripped}"
+    );
+    assert!(!stripped.to_string().contains("someone-else-secret"));
+
+    // An invalid broadcast (word entry over the 40-char limit) must
+    // not replace the peer node's cached valid snapshot.
+    let mut invalid = word_cloud_snapshot(2);
+    invalid["snapshot"]["primaryActivity"]["wordCloudEntries"][0]["text"] =
+        serde_json::Value::String("x".repeat(41));
+    host.send(Message::Text(invalid.to_string().into()))
+        .await
+        .unwrap();
+    let no_frame = tokio::time::timeout(Duration::from_millis(400), client_b.next()).await;
+    assert!(no_frame.is_err(), "invalid snapshot must not broadcast");
+
+    // Reconnecting on the peer node serves the cached sanitized
+    // snapshot (revision 1) with no host-only data.
+    let _ = client_b.close(None).await;
+    let (mut client_b2, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18842/signal?v=1&role=client&session={session_id}&cid={cid_b}&credential={cred_b}"
+    ))
+    .await
+    .expect("client B reconnect ws");
+    assert_eq!(next_json(&mut client_b2, 5).await["type"], "welcome");
+    let resumed = next_json(&mut client_b2, 5).await;
+    let resumed_wire = resumed.to_string();
+    assert_eq!(resumed["message"]["type"], "welcome");
+    assert_eq!(resumed["message"]["snapshot"]["revision"], 1);
+    assert_eq!(
+        resumed["message"]["snapshot"]["primaryActivity"]["submittedCount"],
+        2
+    );
+    for secret in SECRETS {
+        assert!(
+            !resumed_wire.contains(secret),
+            "reconnect cache leaked {secret}: {resumed_wire}"
+        );
+    }
+}

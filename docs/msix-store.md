@@ -169,10 +169,41 @@ MSIX 套件未內嵌 WebView2 執行期（與 NSIS 以 bootstrapper 下載安裝
 | 10.8 財務 | 內購/捐款走指定管道 | 無內購、無捐款、無廣告、免費 | 不適用 |
 | 10.9 通知 | 通知須尊重系統設定 | 無推播通知（僅系統匣圖示） | 不適用 |
 | 10.10 廣告 | 廣告行為揭露 | 無廣告、無追蹤 | 不適用 |
-| 11.1–11.9 內容 | 內容分級與一般內容規範 | 中繼/隧道內容為使用者即時互動數據（傾斜值），無預置敏感內容 | 符合 |
+| 11.1–11.9 內容 | 內容分級與一般內容規範 | 中繼/隧道內容為使用者即時互動數據（傾斜值、選擇與經主持人審核、通過後才公開的文字雲詞語與 Q&A 問題），無預置敏感內容；商店版 2.0.0 尚無 2.1.0 互動文字功能 | 符合（商店版）；2.1.0 送審前依下節複核 |
 | 11.11 年齡分級 | 提交時完成 IARC 問卷並取得分級 | 人工問卷（建議答案見下）；分級由 IARC 決定 | 提交時處理 |
-| 11.12 使用者生成內容 | UGC 需服務條款、檢舉/移除機制等 | 產品無使用者文字內容；主播自備應援圖與觀眾傾斜數據屬即時互動，非公開張貼型 UGC | 低風險：備註說明「無文字 UGC」；如問卷判定需補，屬後續版本事項 |
+| 11.12 使用者生成內容 | UGC 需服務條款、檢舉/移除機制等 | 2.1.0（開發中、未發布）新增觀眾文字內容：文字雲詞語（≤40 字）與 Q&A 問題（≤120 字），皆為待審核、主持人通過後才公開；簡答／猜歌答案不公開展示，暱稱（≤24 字）會顯示於分數與已核准內容。機制：通過／隱藏／移除、檢舉去重（僅主持端可見）、本場次封鎖、觀眾頁內容規範提示、純文字渲染。詳見下節；問卷、條款與政策審查未完成前不宣稱通過 | 進行中／提交時處理：2.1.0 送審前完成問卷如實作答、服務條款／內容規範發布與審查確認（見下節待確認清單） |
 | 10.2.9 EXE/MSI 直連提交（不適用本路徑） | 以 HTTPS 直連提交安裝檔者須自備 CA 簽章並支援靜默安裝 | 本路徑是 MSIX 套件提交（非 10.2.9 直連），不適用；NSIS 的 `/S` 靜默安裝能力僅供參照 | 不適用 |
+
+### 11.12 使用者生成內容與抽獎（2.1.0 草稿，未通過審查）
+
+本節僅記錄 2.1.0 程式實際行為與待確認事項，**不構成 Microsoft Store 政策符合宣稱，也不等同正式合規審查完成**。目前商店版仍為 2.0.0（無下列文字 UGC）；2.1.0 正式送審前必須完成待確認清單並依 Partner Center 當下問卷如實作答。
+
+**UGC 類型（2.1.0）**
+
+- 文字雲：觀眾提交短詞（≤40 字），待主持人通過後以聚合詞公開於觀眾頁與 OBS；待審核與隱藏詞不公開。
+- Q&A：觀眾提問（≤120 字），主持人通過後公開（不顯示作者識別）；檢舉僅主持端可見，可隱藏／移除問題、置頂、標記已回答。
+- 暱稱（≤24 字）：觀眾自訂，顯示於排行榜與已核准內容旁；屬使用者提供文字。
+- 問答簡答／猜歌答案：僅主持端 Core 判定，不公開展示原文（只回傳對錯與分數狀態）。
+
+**內容治理機制（程式已實作）**
+
+- 審核流程：待審核（pending）→ 通過（approve）公開／隱藏（hide）不公開保留紀錄／移除（remove）刪除；按讚與檢舉以參與者去重，主持人可本場次封鎖違規參與者（Session 結束清除，不建永久名單）。
+- 觀眾頁在文字雲與 Q&A 提交區有簡短規範提示：勿提交個人敏感資料或廣告、仇恨、攻擊性、違法內容；內容經主持人審核，主持人可隱藏／移除並封鎖違規參與者。
+- 資料層過濾：Core 與 Relay 在廣播／快取／節點同步／OBS 交付前剔除待審核內容、作者識別、檢舉紀錄、抽獎參加者名單與封鎖名單（非僅前端隱藏）；文字一律純文字渲染。
+- 記憶體保存：互動文字內容僅於 Session 期間存於主持端（與 Relay 快取的觀眾版 snapshot）記憶體，不寫入資料庫、不永久保存（見 `docs/privacy-policy.md`）。
+
+**抽獎實際規則（2.1.0）**
+
+- 免費參加：觀眾以參與者身分登記一次，不需付費、不用投注、不用虛擬貨幣，無購買行為；每批得獎人數 1–25，同一場次不重複得獎，排除名單者不可被抽中。
+- 抽選由主持端 Rust Core 以 OS 熵種子的 `rand::thread_rng` 無偏抽樣（不使用客戶端亂數），得獎者僅公開顯示名稱（暱稱或短標籤），不公開內部參與者識別。
+- 送審前仍需確認：當地抽獎／贈獎法規、獎品來源與公告方式、年齡限制（如有）等宣傳與合規事項；程式設計本身不處理金錢、投注或虛擬貨幣交換。
+
+**2.1.0 送審前待確認清單（人工）**
+
+1. Partner Center 年齡分級（IARC）問卷：使用者互動／UGC 相關題目須依 2.1.0 事實如實作答（有經審核的使用者文字、線上互動、與他人互動），不得沿用商店版「無使用者文字張貼」的舊答案，也不得預設分級結果。
+2. 服務條款與內容規範：正式發布使用者條款（禁止內容、主持人審核與封鎖權、責任歸屬、未成年使用）並依問卷要求提供存取方式；此為文件發布事項，非程式碼完成即可宣稱通過。
+3. 隱私政策 URL：以已更新的 `docs/privacy-policy.md`（含 2.1.0 資料流草稿）為準，送審時再次核對與實際行為一致。
+4. 商店清單：描述、截圖與功能列舉須包含 2.1.0 互動模組與 UGC 揭露（見下方清單草稿更新）；不得以 2.0.0 清單送審 2.1.0 套件。
 
 ### 三種連線模式的政策分析
 
@@ -193,11 +224,13 @@ MSIX 套件未內嵌 WebView2 執行期（與 NSIS 以 bootstrapper 下載安裝
    - 隱私權問題回答「是」；隱私政策 URL：`https://github.com/corn323/fan-interactify/blob/main/docs/privacy-policy.md`
    - 支援連絡資訊：`contact@corn323.com`；網站：`https://web.corn323.com`（或 GitHub 專案頁）。
    - 版權：維護者確認的著作權標示（`LICENSE` 為 MIT，`Copyright (c) 2022 Gurvan` 係範本遺留字樣，上架前應更正為實際權利人樣式，屬文件修正非功能變更）。
-5. **年齡分級問卷（IARC）**：如實依產品事實作答。預期事實：無暴力、無性內容、無賭博、無毒品、無髒話、無內購、無使用者文字張貼；互動屬感測器傾斜同步，P2P 模式會交換網路位址、短網址功能會送出連結至第三方服務——凡問卷觸及「與第三方共享個人資訊／位置資訊／線上互動」之題，按上開事實誠實回答，由 IARC 決定分級，不得預設宣稱等級。
+5. **年齡分級問卷（IARC）**：如實依產品事實作答。商店版 2.0.0 預期事實：無暴力、無性內容、無賭博、無毒品、無髒話、無內購、無使用者文字張貼。**2.1.0 送審時須改依新事實**：新增經主持人審核的使用者文字（文字雲、Q&A、暱稱）與線上互動、抽獎（免費參加、無投注），凡問卷觸及「使用者互動／使用者生成內容／與第三方共享個人資訊／位置資訊」之題，皆按 2.1.0 實際行為誠實回答，由 IARC 決定分級，不得預設宣稱等級（見上節待確認清單）。
 6. **商店清單（Store listings）**：至少英文版；描述開頭先放相依揭露（政策 10.2.4），草稿：
    > Fan-Interactify is a live-stream interaction tool: viewers tilt their phone and animated light sticks move in the streamer's OBS overlay. It connects over the internet to third parties you choose or start: Cloudflare Quick Tunnel (bundled, hash-verified cloudflared; optional), the project's relay servers at relay.corn323.com / relay2.corn323.com (VPS Relay / P2P signaling), Google's public STUN servers (P2P mode only), and an optional URL shortener. Mobile viewers join in a phone browser by scanning a QR code; no account is required.
    >
-   > Features: three connection modes (Quick Tunnel, VPS Relay, VPS P2P with automatic relay fallback); QR-code join; OBS browser-source overlay; customizable light-stick appearance including your own image. Requirements: Windows 10 (1903+) or Windows 11 with the WebView2 Runtime, an internet connection, and a phone browser for viewers. Local settings and custom images are stored only on your computer; see the privacy policy for the data flows of each mode.
+    > Features: three connection modes (Quick Tunnel, VPS Relay, VPS P2P with automatic relay fallback); QR-code join; OBS browser-source overlay; customizable light-stick appearance including your own image. Requirements: Windows 10 (1903+) or Windows 11 with the WebView2 Runtime, an internet connection, and a phone browser for viewers. Local settings and custom images are stored only on your computer; see the privacy policy for the data flows of each mode.
+    >
+    > Version 2.1.0 (only when that version is submitted) adds host-moderated live interaction: quiz/song guessing, voting, prediction, reactions, a community goal, a word cloud and audience Q&A (submitted text is published only after the host approves it; the host can hide, remove, and report-moderate content and block a participant for the session), and a free-entry raffle (no payment, betting, or virtual currency; winners are drawn on the host's computer). Update this listing, the age-rating questionnaire, and the terms/content policy before submitting 2.1.0; do not submit this text with the 2.0.0 package.
    - 繁體中文清單僅在備妥完整在地化文字時才新增（10.7）。
    - 截圖：擷取**套件版**實際畫面（主視窗、啟動服務後狀態、OBS 疊加效果），至少達 Partner Center 要求解析度（1366×768 起、建議 1920×1080）；以描述如實呈現，不得美化誤導。
 7. **認證備註（Notes for certification）草稿**（可直接貼上並依實際狀況微調）：
