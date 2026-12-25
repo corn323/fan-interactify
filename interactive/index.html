@@ -78,6 +78,42 @@
       <p id="my-submission" class="my-submission" hidden></p>
       <p id="revealed-result" class="revealed-result" hidden></p>
       <ol id="activity-results" class="activity-results" hidden></ol>
+      <div id="word-cloud-panel" hidden>
+        <p class="phase3-hint">
+          提交詞語經主持人審核通過後才會出現在文字雲；請勿提交廣告、仇恨或攻擊性內容。
+        </p>
+        <div class="text-answer-row">
+          <label for="word-cloud-input">你的詞語（最多 40 字）</label>
+          <input
+            id="word-cloud-input" class="text-answer-input" type="text" maxlength="40"
+            autocomplete="off" enterkeyhint="send" placeholder="輸入詞語或短句"
+          >
+        </div>
+        <button id="word-cloud-submit" class="primary-button action-button" type="button">送出詞語</button>
+        <p id="word-cloud-mine" class="my-submission" hidden></p>
+        <div id="word-cloud-entries" class="word-cloud-entries" aria-label="已通過審核的詞語"></div>
+      </div>
+      <div id="qa-panel" hidden>
+        <p class="phase3-hint">
+          問題經主持人審核通過後才會公開；請勿提出廣告、仇恨或攻擊性內容，違規者可能被禁止繼續提問。
+        </p>
+        <div class="text-answer-row">
+          <label for="qa-input">你的問題（最多 120 字）</label>
+          <input
+            id="qa-input" class="text-answer-input" type="text" maxlength="120"
+            autocomplete="off" enterkeyhint="send" placeholder="輸入問題"
+          >
+        </div>
+        <button id="qa-submit" class="primary-button action-button" type="button">送出問題</button>
+        <p id="qa-mine" class="my-submission" hidden></p>
+        <ol id="qa-list" class="qa-list" aria-label="已公開的問題"></ol>
+      </div>
+      <div id="raffle-panel" hidden>
+        <p id="raffle-status" class="phase3-hint"></p>
+        <button id="raffle-enter" class="primary-button action-button" type="button">參加抽獎</button>
+        <p id="raffle-result" class="my-submission" hidden></p>
+        <ol id="raffle-winners" class="qa-list" aria-label="得獎者" hidden></ol>
+      </div>
       <button id="test-button" class="primary-button action-button" type="button" hidden>
         送出測試
       </button>
@@ -154,7 +190,7 @@
     </section>
 
     <footer class="footer">
-      目前提供問答／猜歌、投票、預測、即時反應與共同目標；操作是否開放以伺服器狀態為準。
+      目前提供問答／猜歌、投票、預測、文字雲、Q&A、抽獎、即時反應與共同目標；操作是否開放以伺服器狀態為準。
     </footer>
   </main>
   <script src="./interactive.js"></script>

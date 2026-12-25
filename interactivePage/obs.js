@@ -12,6 +12,10 @@
   const activityMeta = document.getElementById('activity-meta')
   const activityResultsEl = document.getElementById('activity-results')
   const activityCorrectEl = document.getElementById('activity-correct')
+  const wordCloudEl = document.getElementById('word-cloud')
+  const qaListEl = document.getElementById('qa-list')
+  const raffleWinnersEl = document.getElementById('raffle-winners')
+  const MAX_OBS_QUESTIONS = 12
   const participantCountEl = document.getElementById('participant-count')
   const leaderboardBlock = document.getElementById('leaderboard-block')
   const leaderboardEl = document.getElementById('leaderboard')
@@ -91,6 +95,28 @@
         parts.push(`已收到 ${activity.submittedCount} 份預測`)
       }
     }
+    else if (activity.kind === 'word-cloud') {
+      parts.push('文字雲')
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已通過 ${activity.submittedCount} 個詞語`)
+      }
+    }
+    else if (activity.kind === 'qa') {
+      parts.push('Q&A')
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已公開 ${activity.submittedCount} 個問題`)
+      }
+    }
+    else if (activity.kind === 'raffle') {
+      parts.push('抽獎')
+      if (typeof activity.entrantCount === 'number') {
+        parts.push(`已收到 ${activity.entrantCount} 人參加`)
+      }
+      const winners = Array.isArray(activity.winners) ? activity.winners : []
+      if (winners.length > 0) {
+        parts.push(`已抽出 ${winners.length} 位得獎者`)
+      }
+    }
     if (activity.status === 'open' && typeof activity.endsAt === 'number') {
       parts.push(`剩餘 ${Math.max(0, Math.ceil((activity.endsAt - Date.now()) / 1000))} 秒`)
     }
@@ -133,6 +159,76 @@
     }
   }
 
+  function renderPhase3(activity) {
+    wordCloudEl.hidden = true
+    wordCloudEl.textContent = ''
+    qaListEl.hidden = true
+    qaListEl.textContent = ''
+    raffleWinnersEl.hidden = true
+    raffleWinnersEl.textContent = ''
+    if (!activity) {
+      return
+    }
+    if (activity.kind === 'word-cloud') {
+      const entries = Array.isArray(activity.wordCloudEntries) ? activity.wordCloudEntries : []
+      const maxCount = entries.reduce((max, e) => Math.max(max, Number(e.count) || 0), 0)
+      for (const entry of entries) {
+        if (!entry || typeof entry.text !== 'string') {
+          continue
+        }
+        const count = Number(entry.count) || 0
+        const chip = document.createElement('span')
+        chip.className = 'obs-word-chip'
+        const ratio = maxCount > 0 ? count / maxCount : 0
+        chip.style.fontSize = `${Math.round(15 + ratio * 17)}px`
+        chip.textContent = entry.text
+        const badge = document.createElement('span')
+        badge.className = 'obs-word-count'
+        badge.textContent = String(count)
+        chip.appendChild(badge)
+        wordCloudEl.appendChild(chip)
+      }
+      wordCloudEl.hidden = wordCloudEl.childNodes.length === 0
+    }
+    else if (activity.kind === 'qa') {
+      const questions = Array.isArray(activity.qaQuestions) ? activity.qaQuestions : []
+      for (const question of questions.slice(0, MAX_OBS_QUESTIONS)) {
+        if (!question || typeof question.id !== 'string' || typeof question.text !== 'string') {
+          continue
+        }
+        const item = document.createElement('li')
+        item.className = 'obs-qa-item'
+        const textEl = document.createElement('span')
+        textEl.className = 'obs-qa-text'
+        textEl.textContent = question.text
+        item.appendChild(textEl)
+        const meta = document.createElement('span')
+        meta.className = 'obs-qa-meta'
+        const labels = []
+        if (question.pinned) labels.push('置頂')
+        if (question.answered) labels.push('已回答')
+        labels.push(`讚 ${Number(question.likeCount) || 0}`)
+        meta.textContent = labels.join(' · ')
+        item.appendChild(meta)
+        qaListEl.appendChild(item)
+      }
+      qaListEl.hidden = qaListEl.childNodes.length === 0
+    }
+    else if (activity.kind === 'raffle') {
+      const winners = Array.isArray(activity.winners) ? activity.winners : []
+      for (const winner of winners) {
+        if (!winner || typeof winner.displayName !== 'string') {
+          continue
+        }
+        const item = document.createElement('li')
+        item.className = 'obs-raffle-winner'
+        item.textContent = winner.displayName
+        raffleWinnersEl.appendChild(item)
+      }
+      raffleWinnersEl.hidden = raffleWinnersEl.childNodes.length === 0
+    }
+  }
+
   function renderActivity(snapshot) {
     const activity = snapshot.primaryActivity
     activityResultsEl.hidden = true
@@ -147,6 +243,7 @@
       activityPrompt.textContent = ''
       activityMeta.hidden = true
       activityMeta.textContent = ''
+      renderPhase3(null)
       return
     }
     const status = activity.status || 'draft'
@@ -185,6 +282,7 @@
     // (revealed quiz/prediction, ended or live-visible vote). The OBS
     // layer never derives counts from hidden data.
     renderActivityResults(activity)
+    renderPhase3(activity)
     const revealedish = status === 'revealed' || (status === 'ended' && activity.revealedAt)
     if (revealedish && activity.kind !== 'vote') {
       let correctText = ''

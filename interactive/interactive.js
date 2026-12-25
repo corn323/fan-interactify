@@ -32,6 +32,21 @@
   const mySubmissionEl = document.getElementById('my-submission')
   const revealedResultEl = document.getElementById('revealed-result')
   const activityResultsEl = document.getElementById('activity-results')
+  const wordCloudPanel = document.getElementById('word-cloud-panel')
+  const wordCloudInput = document.getElementById('word-cloud-input')
+  const wordCloudSubmit = document.getElementById('word-cloud-submit')
+  const wordCloudMine = document.getElementById('word-cloud-mine')
+  const wordCloudEntriesEl = document.getElementById('word-cloud-entries')
+  const qaPanel = document.getElementById('qa-panel')
+  const qaInput = document.getElementById('qa-input')
+  const qaSubmitButton = document.getElementById('qa-submit')
+  const qaMineEl = document.getElementById('qa-mine')
+  const qaListEl = document.getElementById('qa-list')
+  const rafflePanel = document.getElementById('raffle-panel')
+  const raffleStatusEl = document.getElementById('raffle-status')
+  const raffleEnterButton = document.getElementById('raffle-enter')
+  const raffleResultEl = document.getElementById('raffle-result')
+  const raffleWinnersEl = document.getElementById('raffle-winners')
   const participantCountEl = document.getElementById('participant-count')
   const leaderboardEl = document.getElementById('leaderboard')
   const leaderboardEmpty = document.getElementById('leaderboard-empty')
@@ -164,6 +179,8 @@
     formKey: null,
     selectedOptionIds: new Set(),
     pendingSubmit: false,
+    pendingRevision: -1,
+    imeComposing: false,
     snapshot: {
       protocolVersion: PROTOCOL_VERSION,
       revision: 0,
@@ -555,6 +572,9 @@
         case 'host_offline':
           text = '直播主持人目前離線。'
           break
+        case 'participant_blocked':
+          text = '你已被本場次封鎖，無法再提交文字內容。'
+          break
         default:
           text = '操作未成功，請稍後再試。'
           break
@@ -581,6 +601,11 @@
     }
     state.revision = snapshot.revision
     state.snapshot = snapshot
+    // A fresh revision answers any in-flight phase-3 submit (the server
+    // is authoritative for the outcome; rejections arrive separately).
+    if (state.pendingSubmit && snapshot.revision > state.pendingRevision) {
+      state.pendingSubmit = false
+    }
     const key = activityKeyOf(snapshot.primaryActivity)
     if (snapshot.viewer && typeof snapshot.viewer === 'object') {
       state.viewer = snapshot.viewer
@@ -638,7 +663,7 @@
       return false
     }
     let activityId = 'global'
-    if (['test', 'choice', 'multi_choice', 'text'].includes(action.kind)) {
+    if (['test', 'choice', 'multi_choice', 'text', 'word_cloud_submit', 'qa_ask', 'qa_like', 'qa_report', 'raffle_enter'].includes(action.kind)) {
       const activity = state.snapshot.primaryActivity
       if (!activity || !activity.id) {
         showNotice('目前沒有進行中的活動。', 'error')
@@ -801,6 +826,24 @@
     else if (activity.kind === 'prediction') {
       parts.push('預測')
     }
+    else if (activity.kind === 'word-cloud') {
+      parts.push('文字雲')
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已通過 ${activity.submittedCount} 個詞語`)
+      }
+    }
+    else if (activity.kind === 'qa') {
+      parts.push('Q&A')
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已公開 ${activity.submittedCount} 個問題`)
+      }
+    }
+    else if (activity.kind === 'raffle') {
+      parts.push('抽獎')
+      if (typeof activity.entrantCount === 'number') {
+        parts.push(`已收到 ${activity.entrantCount} 人參加`)
+      }
+    }
     const remaining = remainingSeconds(activity)
     if (remaining !== null) {
       parts.push(`剩餘 ${remaining} 秒`)
@@ -889,6 +932,265 @@
     mySubmissionEl.hidden = true
     revealedResultEl.hidden = true
     activityResultsEl.hidden = true
+    wordCloudPanel.hidden = true
+    qaPanel.hidden = true
+    rafflePanel.hidden = true
+  }
+
+  function markPending() {
+    state.pendingSubmit = true
+    state.pendingRevision = state.revision
+  }
+
+  function resetPhase3InputsIfFresh(key) {
+    if (state.formKey !== key) {
+      state.formKey = key
+      state.pendingSubmit = false
+      if (wordCloudInput) wordCloudInput.value = ''
+      if (qaInput) qaInput.value = ''
+    }
+  }
+
+  function renderWordCloud(activity, viewer, activityStatus, key) {
+    resetPhase3InputsIfFresh(key)
+    wordCloudPanel.hidden = false
+    const meta = questionMetaText(activity)
+    if (meta) {
+      questionMeta.textContent = meta
+      questionMeta.hidden = false
+    }
+    activityEmpty.hidden = activityStatus === 'open'
+    activityEmpty.textContent = activityStatus === 'draft'
+      ? '文字雲尚未開始，請等待直播主開始。'
+      : '文字雲已結束，感謝參與。'
+    const blocked = Boolean(viewer && viewer.blocked)
+    const ownCount = viewer && typeof viewer.textSubmissionCount === 'number'
+      ? viewer.textSubmissionCount
+      : 0
+    const canSubmit = activityStatus === 'open'
+      && state.joined
+      && isSocketOpen()
+      && !blocked
+      && ownCount < 10
+      && !state.pendingSubmit
+    wordCloudInput.disabled = !canSubmit
+    wordCloudSubmit.disabled = !canSubmit
+    wordCloudSubmit.textContent = state.pendingSubmit ? '送出中…' : '送出詞語'
+    if (blocked) {
+      wordCloudMine.hidden = false
+      wordCloudMine.textContent = '你已被本場次封鎖，無法再提交詞語。'
+    }
+    else if (ownCount > 0) {
+      wordCloudMine.hidden = false
+      wordCloudMine.textContent = `已提交 ${ownCount} 個詞語，通過審核後會出現在下方文字雲。`
+    }
+    else {
+      wordCloudMine.hidden = true
+      wordCloudMine.textContent = ''
+    }
+    const entries = Array.isArray(activity.wordCloudEntries) ? activity.wordCloudEntries : []
+    wordCloudEntriesEl.textContent = ''
+    const maxCount = entries.reduce((max, e) => Math.max(max, Number(e.count) || 0), 0)
+    for (const entry of entries) {
+      if (!entry || typeof entry.text !== 'string') {
+        continue
+      }
+      const count = Number(entry.count) || 0
+      const chip = document.createElement('span')
+      chip.className = 'word-cloud-chip'
+      const ratio = maxCount > 0 ? count / maxCount : 0
+      chip.style.fontSize = `${Math.round(13 + ratio * 13)}px`
+      chip.textContent = entry.text
+      const badge = document.createElement('span')
+      badge.className = 'word-cloud-count'
+      badge.textContent = String(count)
+      chip.appendChild(badge)
+      wordCloudEntriesEl.appendChild(chip)
+    }
+  }
+
+  function renderQa(activity, viewer, activityStatus, key) {
+    resetPhase3InputsIfFresh(key)
+    qaPanel.hidden = false
+    const meta = questionMetaText(activity)
+    if (meta) {
+      questionMeta.textContent = meta
+      questionMeta.hidden = false
+    }
+    activityEmpty.hidden = activityStatus === 'open'
+    activityEmpty.textContent = activityStatus === 'draft'
+      ? 'Q&A 尚未開始，請等待直播主開始。'
+      : 'Q&A 已結束，感謝參與。'
+    const blocked = Boolean(viewer && viewer.blocked)
+    const askedIds = viewer && Array.isArray(viewer.askedQuestionIds) ? viewer.askedQuestionIds : []
+    const likedIds = viewer && Array.isArray(viewer.likedQuestionIds) ? viewer.likedQuestionIds : []
+    const reportedIds = viewer && Array.isArray(viewer.reportedQuestionIds) ? viewer.reportedQuestionIds : []
+    const canAsk = activityStatus === 'open'
+      && state.joined
+      && isSocketOpen()
+      && !blocked
+      && askedIds.length < 5
+      && !state.pendingSubmit
+    qaInput.disabled = !canAsk
+    qaSubmitButton.disabled = !canAsk
+    qaSubmitButton.textContent = state.pendingSubmit ? '送出中…' : '送出問題'
+    const questions = Array.isArray(activity.qaQuestions) ? activity.qaQuestions : []
+    const visibleIds = new Set(questions.map(q => q && q.id))
+    const pendingOwn = askedIds.filter(id => !visibleIds.has(id)).length
+    if (blocked) {
+      qaMineEl.hidden = false
+      qaMineEl.textContent = '你已被本場次封鎖，無法再提問、按讚或檢舉。'
+    }
+    else if (askedIds.length > 0) {
+      qaMineEl.hidden = false
+      qaMineEl.textContent = pendingOwn > 0
+        ? `已提出 ${askedIds.length} 個問題，其中 ${pendingOwn} 個尚未公開（等待審核或已被隱藏）。`
+        : `已提出 ${askedIds.length} 個問題。`
+    }
+    else {
+      qaMineEl.hidden = true
+      qaMineEl.textContent = ''
+    }
+    qaListEl.textContent = ''
+    const canInteract = activityStatus === 'open' && state.joined && isSocketOpen() && !blocked
+    for (const question of questions) {
+      if (!question || typeof question.id !== 'string' || typeof question.text !== 'string') {
+        continue
+      }
+      const item = document.createElement('li')
+      item.className = 'qa-item'
+      const textEl = document.createElement('span')
+      textEl.className = 'qa-text'
+      textEl.textContent = question.text
+      item.appendChild(textEl)
+      const badges = document.createElement('span')
+      badges.className = 'qa-badges'
+      if (question.pinned) {
+        const b = document.createElement('span')
+        b.className = 'qa-badge'
+        b.textContent = '置頂'
+        badges.appendChild(b)
+      }
+      if (question.answered) {
+        const b = document.createElement('span')
+        b.className = 'qa-badge answered'
+        b.textContent = '已回答'
+        badges.appendChild(b)
+      }
+      if (askedIds.includes(question.id)) {
+        const b = document.createElement('span')
+        b.className = 'qa-badge own'
+        b.textContent = '你的問題'
+        badges.appendChild(b)
+      }
+      if (badges.childNodes.length > 0) {
+        item.appendChild(badges)
+      }
+      const actions = document.createElement('span')
+      actions.className = 'qa-actions'
+      const liked = likedIds.includes(question.id)
+      const likeButton = document.createElement('button')
+      likeButton.type = 'button'
+      likeButton.className = 'qa-action-button'
+      likeButton.textContent = `讚 ${Number(question.likeCount) || 0}`
+      likeButton.setAttribute('aria-pressed', String(liked))
+      likeButton.setAttribute('aria-label', `按讚這個問題，目前 ${Number(question.likeCount) || 0} 個讚`)
+      likeButton.disabled = !canInteract || liked || state.pendingSubmit
+      likeButton.addEventListener('click', () => {
+        if (state.pendingSubmit) return
+        markPending()
+        const sent = sendAction({ kind: 'qa_like', questionId: question.id })
+        if (!sent) state.pendingSubmit = false
+        renderQa(activity, viewer, activityStatus, key)
+      })
+      actions.appendChild(likeButton)
+      const reported = reportedIds.includes(question.id)
+      const reportButton = document.createElement('button')
+      reportButton.type = 'button'
+      reportButton.className = 'qa-action-button'
+      reportButton.textContent = reported ? '已檢舉' : '檢舉'
+      reportButton.setAttribute('aria-label', '檢舉這個問題給主持人審核')
+      reportButton.disabled = !canInteract || reported || state.pendingSubmit
+      reportButton.addEventListener('click', () => {
+        if (state.pendingSubmit) return
+        markPending()
+        const sent = sendAction({ kind: 'qa_report', questionId: question.id })
+        if (!sent) state.pendingSubmit = false
+        renderQa(activity, viewer, activityStatus, key)
+      })
+      actions.appendChild(reportButton)
+      item.appendChild(actions)
+      qaListEl.appendChild(item)
+    }
+  }
+
+  function renderRaffle(activity, viewer, activityStatus, key) {
+    resetPhase3InputsIfFresh(key)
+    rafflePanel.hidden = false
+    const meta = questionMetaText(activity)
+    if (meta) {
+      questionMeta.textContent = meta
+      questionMeta.hidden = false
+    }
+    activityEmpty.hidden = true
+    const entered = Boolean(viewer && viewer.raffleEntered)
+    const won = Boolean(viewer && viewer.raffleWon)
+    const entrantCount = typeof activity.entrantCount === 'number' ? activity.entrantCount : 0
+    if (activityStatus === 'draft') {
+      raffleStatusEl.textContent = '抽獎尚未開放，請等待直播主開始。'
+    }
+    else if (activityStatus === 'open') {
+      raffleStatusEl.textContent = entered
+        ? `你已參加抽獎（共 ${entrantCount} 人參加）。`
+        : `抽獎參加中，已有 ${entrantCount} 人參加，每人只能登記一次。`
+    }
+    else if (activityStatus === 'locked') {
+      raffleStatusEl.textContent = `參加已截止（共 ${entrantCount} 人參加），等待直播主抽獎。`
+    }
+    else if (activityStatus === 'revealed') {
+      raffleStatusEl.textContent = '得獎者已抽出，請看下方名單。'
+    }
+    else {
+      raffleStatusEl.textContent = '抽獎已結束。'
+    }
+    raffleEnterButton.hidden = activityStatus === 'ended'
+    raffleEnterButton.disabled = activityStatus !== 'open'
+      || !state.joined
+      || !isSocketOpen()
+      || entered
+      || state.pendingSubmit
+    raffleEnterButton.textContent = entered
+      ? '已參加'
+      : state.pendingSubmit
+        ? '登記中…'
+        : '參加抽獎'
+    if (won) {
+      raffleResultEl.hidden = false
+      raffleResultEl.textContent = '恭喜你抽中了！請留意主持人在直播中的聯絡或公告方式。'
+    }
+    else if (activityStatus === 'revealed' && entered) {
+      raffleResultEl.hidden = false
+      raffleResultEl.textContent = '這次沒有抽中你，謝謝參與。'
+    }
+    else {
+      raffleResultEl.hidden = true
+      raffleResultEl.textContent = ''
+    }
+    const winners = Array.isArray(activity.winners) ? activity.winners : []
+    raffleWinnersEl.textContent = ''
+    raffleWinnersEl.hidden = winners.length === 0
+    for (const winner of winners) {
+      if (!winner || typeof winner.displayName !== 'string') {
+        continue
+      }
+      const item = document.createElement('li')
+      item.className = 'qa-item'
+      const name = document.createElement('span')
+      name.className = 'qa-text'
+      name.textContent = winner.displayName
+      item.appendChild(name)
+      raffleWinnersEl.appendChild(item)
+    }
   }
 
   function renderActivity() {
@@ -940,6 +1242,21 @@
       const count = Number(activity.testCount) || 0
       activityMeta.hidden = false
       activityMeta.textContent = `已收到 ${count} 次測試`
+      return
+    }
+
+    const phaseViewer = currentViewer(activity)
+    const phaseKey = activityKeyOf(activity)
+    if (activity.kind === 'word-cloud') {
+      renderWordCloud(activity, phaseViewer, activityStatus, phaseKey)
+      return
+    }
+    if (activity.kind === 'qa') {
+      renderQa(activity, phaseViewer, activityStatus, phaseKey)
+      return
+    }
+    if (activity.kind === 'raffle') {
+      renderRaffle(activity, phaseViewer, activityStatus, phaseKey)
       return
     }
 
@@ -1142,6 +1459,76 @@
     syncButtons()
   }
 
+  function submitWordCloud() {
+    if (state.pendingSubmit) {
+      return
+    }
+    const activity = state.snapshot.primaryActivity
+    if (!activity || activity.kind !== 'word-cloud' || activity.status !== 'open') {
+      return
+    }
+    const text = wordCloudInput.value.trim()
+    if (!text) {
+      showNotice('請輸入詞語或短句。', 'error')
+      wordCloudInput.focus()
+      return
+    }
+    if ([...text].length > 40) {
+      showNotice('詞語不可超過 40 個字。', 'error')
+      wordCloudInput.focus()
+      return
+    }
+    markPending()
+    const sent = sendAction({ kind: 'word_cloud_submit', text })
+    if (!sent) {
+      state.pendingSubmit = false
+    }
+    renderWordCloud(activity, currentViewer(activity), activity.status, activityKeyOf(activity))
+  }
+
+  function submitQaAsk() {
+    if (state.pendingSubmit) {
+      return
+    }
+    const activity = state.snapshot.primaryActivity
+    if (!activity || activity.kind !== 'qa' || activity.status !== 'open') {
+      return
+    }
+    const text = qaInput.value.trim()
+    if (!text) {
+      showNotice('請輸入問題。', 'error')
+      qaInput.focus()
+      return
+    }
+    if ([...text].length > 120) {
+      showNotice('問題不可超過 120 個字。', 'error')
+      qaInput.focus()
+      return
+    }
+    markPending()
+    const sent = sendAction({ kind: 'qa_ask', text })
+    if (!sent) {
+      state.pendingSubmit = false
+    }
+    renderQa(activity, currentViewer(activity), activity.status, activityKeyOf(activity))
+  }
+
+  function submitRaffleEnter() {
+    if (state.pendingSubmit) {
+      return
+    }
+    const activity = state.snapshot.primaryActivity
+    if (!activity || activity.kind !== 'raffle' || activity.status !== 'open') {
+      return
+    }
+    markPending()
+    const sent = sendAction({ kind: 'raffle_enter' })
+    if (!sent) {
+      state.pendingSubmit = false
+    }
+    renderRaffle(activity, currentViewer(activity), activity.status, activityKeyOf(activity))
+  }
+
   function saveNickname() {
     const raw = nicknameValue()
     nicknameInput.value = raw
@@ -1213,6 +1600,29 @@
         }
       }
     }, 500)
+    wordCloudSubmit.addEventListener('click', submitWordCloud)
+    qaSubmitButton.addEventListener('click', submitQaAsk)
+    raffleEnterButton.addEventListener('click', submitRaffleEnter)
+    for (const input of [wordCloudInput, qaInput]) {
+      input.addEventListener('compositionstart', () => {
+        state.imeComposing = true
+      })
+      input.addEventListener('compositionend', () => {
+        state.imeComposing = false
+      })
+      input.addEventListener('keydown', (event) => {
+        // IME-safe Enter: never submit while a composition is ongoing.
+        if (event.key === 'Enter' && !state.imeComposing && !event.isComposing) {
+          event.preventDefault()
+          if (input === wordCloudInput) {
+            submitWordCloud()
+          }
+          else {
+            submitQaAsk()
+          }
+        }
+      })
+    }
     testButton.addEventListener('click', () => {
       const activity = state.snapshot.primaryActivity
       if (!activity || activity.kind !== 'test' || activity.status !== 'open') {

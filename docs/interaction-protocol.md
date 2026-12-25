@@ -1,6 +1,6 @@
-# 直播互動協定（v1 additive，第二階段：問答／投票／預測）
+# 直播互動協定（v1 additive，第三階段：文字雲／Q&A／抽獎）
 
-權威形狀定義於 `crates/fi-protocol/src/lib.rs`；桌面前端型別在 `desktop/src/lib/types.ts`。本協定與螢光棒 v1 事件平行、共用 WebSocket 連線但**使用獨立封裝與限流**，不嵌套於 `AudienceEvent`、`DisplayPayload` 或 `LiveState`。`PROTOCOL_VERSION = 1` 不變；互動版本另有 `INTERACTION_PROTOCOL_VERSION = 1`。第二階段全部為 additive 欄位／新 action kind／新 status 值；沒有新增錯誤碼。
+權威形狀定義於 `crates/fi-protocol/src/lib.rs`；桌面前端型別在 `desktop/src/lib/types.ts`。本協定與螢光棒 v1 事件平行、共用 WebSocket 連線但**使用獨立封裝與限流**，不嵌套於 `AudienceEvent`、`DisplayPayload` 或 `LiveState`。`PROTOCOL_VERSION = 1` 不變；互動版本另有 `INTERACTION_PROTOCOL_VERSION = 1`。第二、三階段全部為 additive 欄位／新 action kind；第三階段新增一個錯誤碼 `participant_blocked` 與狀態外的審核列舉（僅出現在主持人檢視）。
 
 ## VPS Agent 同步清單（本輪交付）
 
@@ -14,6 +14,8 @@ Relay 注意事項：
 2. 廣播快照現在一律是「觀眾版」：`viewer` 永遠缺席、`questions` 永遠清空，隱藏票數與未揭曉答案不會出現在廣播或 Relay 快取中（見「Snapshot 形狀」）。Relay 的 revision 單調快取邏輯不需改動即可沿用。
 3. 個人狀態走既有 targeted 通道（`HostToServerMessage::Interaction { clientId, message }` → `InteractionHostMessage::Snapshot`），不新增封裝型別，Relay 的 targeted 轉送邏輯不需改動。
 4. `ServerToClientMessage::Interaction` 最大變體變大（clippy `large_enum_variant` 警告）。如需 Box 化必須 Relay 與主持端同步修改，本階段未做。
+5. 第三階段稽核（Relay 程式碼無需修改，僅需同步 `fi-protocol` 後重新部署）：新 action（`word_cloud_submit`、`qa_ask`、`qa_like`、`qa_report`、`raffle_enter` 實作）經既有 `InteractionClientMessage` 封裝轉送；舊版 Relay 會以 `invalid_message` 拒絕新 action（不崩潰、不轉送）。觀眾版 snapshot 的新欄位（`wordCloudEntries`、`qaQuestions`、`winners` 等）在舊版 Relay 上屬未知欄位，serde 直接忽略；但其中新錯誤碼 `participant_blocked` 出現在定向 `rejected` 幀時，舊版 Relay 解析失敗會丟棄該幀（主持人的封鎖判定仍由 Core 執行，觀眾在下一個 snapshot 取得 `viewer.blocked`）。部署順序與第二階段相同：先同步 `fi-protocol` 並重新部署 Relay，再啟用第三階段主持端。
+6. **Relay 幀大小預算（第三階段硬约束）**：Relay Host socket 入站上限為 `SIGNAL_MESSAGE_MAX_BYTES`（16 KiB，`ws.rs` 超限即斷線），大於文檔記載的 64 KiB 廣播檢查。因此觀眾版 snapshot 必須保守低於 16 KiB：Core 對文字雲觀眾聚合列截斷至 50、Q&A 公開列截斷至 20（置頂優先、其餘新到舊，OBS 再截前 12）、每場得獎者總數上限 100；`fi-core` 單元測試以最長 CJK 文字逐一驗證觀眾版與個人版序列化長度 < 16 KiB。個人版（targeted）與廣播共用同一上限預算。
 
 ## 封裝
 
@@ -48,7 +50,11 @@ Relay 注意事項：
 | `choice` | `optionId`（≤32 字） | 問答單選／是非、投票單選、預測的作答。選項不存在回 `option_not_found` |
 | `multi_choice` | `optionIds`（1..=選項數、去重） | 投票多選的作答 |
 | `text` | `text`（trim 後 1..=120 字） | 問答簡答／猜歌的作答；由 Rust Core 正規化後與可接受答案完全比對 |
-| `raffle_enter` | — | 尚未開放，回 `unsupported_action` |
+| `word_cloud_submit` | `text`（1..=40 字） | 文字雲提交（待審核）；同一參與者冷卻 2 秒、每活動最多 10 個；Core 以 `normalize_interaction_answer` 顯示形式作聚合鍵 |
+| `qa_ask` | `text`（1..=120 字） | Q&A 提問（待審核）；冷卻 5 秒、每人最多 5 題 |
+| `qa_like` | `questionId` | 對已公開問題按讚；同一參與者對同一問題僅一次（`already_submitted`） |
+| `qa_report` | `questionId` | 檢舉已公開問題給主持人；同一參與者對同一問題僅一次（`already_submitted`） |
+| `raffle_enter` | — | 抽獎參加登記；每參與者僅一次（`already_submitted`） |
 
 作答規則（Rust `InteractionManager` 為唯一權威）：
 
@@ -57,6 +63,9 @@ Relay 注意事項：
 - 重複 `requestId` 為冪等重送：不重複套用，伺服器以該參與者的個人 snapshot 定向重送目前狀態（Quick 直接回送該 socket，VPS 走 targeted `Snapshot`），第一次回應遺失時重送仍得到答覆。
 - 文字答案判定：`normalize_interaction_answer`（Unicode NFC、正規化空白與大小寫、移除零寬字元），與主持人設定之可接受答案逐一完全相等才算正確；不使用模糊比對。
 - 計分只在揭曉時發生：問答每題答對 `INTERACTION_QUIZ_POINTS = 10`，預測答對 `INTERACTION_PREDICTION_POINTS = 10`，同場跨活動累積＋排行榜。投票、反應、共同目標、連線測試不計分。
+- 文字雲：提交先入 `pending`，主持人通過（`approved`）後才計入公開聚合；`hidden` 不公開但保留紀錄可再通過，`remove` 直接删除該筆。聚合鍵為顯示形式再經 `normalize_interaction_answer`（NFC、摺疊空白、小寫、去零寬字元）；標點與措辭差異不合併。觀眾端公開列依數量降冪、文字升冪排序並截斷至 50。文字一律以純文字形式在三端渲染（`textContent`／Svelte 插值），不允許 HTML／Markdown 執行。
+- Q&A：問題先入 `pending`，通過後才公開（置頂優先、其餘新到舊，截斷至 20）；已回答與置頂為獨立旗標。按讚與檢舉都以參與者集合去重；檢舉人與檢舉數僅在主持人檢視。主持人封鎖參與者（本場次範圍，`blockedParticipantIds` 僅主持人檢視）後，該參與者的 `word_cloud_submit`／`qa_ask`／`qa_like`／`qa_report` 一律回 `participant_blocked`；反應、共同目標、問答作答與抽獎參加不受封鎖影響。封鎖不寫入永久紀錄，Session reset 即清除。
+- 抽獎：`draft → open`（參加開放）→ `locked`（關閉參加；可由主持人或 `durationSecs` 逾時自動）→ 抽獎後 `revealed`。抽獎只能在 `locked`／`revealed` 執行：從「參加者 − 排除名單 − 已得獎者」中，以作業系統亂數來源（`rand::thread_rng`）的無偏部分 Fisher–Yates 抽出 `winnerCount`（1..=25，少於符合資格人數時全抽）位不重複得獎者；再次抽選只會append新得獎者，絕不重複同一場次得獎者，每場總得獎者上限 100。抽獎不使用 JavaScript `Math.random()`，觀眾端不產生任何亂數。無法辨識同一真人的多個裝置（無帳號系統），僅以既有參與者身分防重複登記。文字雲／Q&A／抽獎都不計入排行榜。
 
 ## 活動輸入（`InteractionActivityInput`，主持人建立／草稿修改）
 
@@ -67,7 +76,9 @@ Relay 注意事項：
 | `questions` | `QuizQuestionInput[]` | 僅 `quiz`：1..=20 題 |
 | `selectionMode` | `single\|multiple` | 僅 `vote`（預測固定單選） |
 | `showLiveResults` | bool | 僅 `vote`：是否公開即時票數 |
-| `durationSecs` | u64 | `vote`／`prediction` 的活動秒數；0 = 不自動結束／鎖定，非 0 時 5..=3600 |
+| `durationSecs` | u64 | `vote`／`prediction`／`word-cloud`／`qa`／`raffle` 的活動秒數；0 = 不自動結束／鎖定，非 0 時 5..=3600（抽獎為參加開放秒數，逾時自動關閉參加） |
+| `winnerCount` | u64 | 僅 `raffle`：每批得獎人數 1..=25（0/缺席視為 1） |
+| `excludedParticipantIds` | string[] | 僅 `raffle`：建立時排除名單（≤100、格式同參與者識別、自動去重） |
 
 `QuizQuestionInput`：`questionType`（`single`、`true-false`、`short-answer`、`song`）、`prompt`（題目，必填 ≤240 字）、`options`（單選：2..=12 項；是非自動正規化為 `true:是`、`false:否`；簡答／猜歌必須為空）、`correctOptionId`（單選／是非必填且須為選項之一；文字題必須缺席）、`acceptedAnswers`（簡答／猜歌必填 1..=20 個，單選／是非必須為空）、`durationSecs`（本題作答秒數，0 不限時）、`singer?`（猜歌歌手，公開給觀眾）、`songTitle?`（猜歌歌名，主持人專用，揭曉前絕不送給觀眾）。
 
@@ -81,7 +92,13 @@ Relay 注意事項：
 | 修改草稿設定 | `interaction_replace_draft_activity` | 僅 `draft` 可整份替換設定（含題目清單），保留活動 ID |
 | 修改標題／說明 | `interaction_update_activity` | `ended` 不可改；問答的說明欄改為目前題目文字 |
 | 開始 | `interaction_start_activity` | `draft → open`，伺服器設定 `startedAt`／`endsAt` |
-| 鎖定 | `interaction_lock_activity` | 問答／預測 `open → locked`（逾時自動鎖定者冪等成功） |
+| 鎖定 | `interaction_lock_activity` | 問答／預測 `open → locked`（逾時自動鎖定者冪等成功）；抽獎用於手動關閉參加 |
+| 審核詞語 | `interaction_moderate_word_cloud(submissionId, moderation)` | `moderation` ∈ `approve`／`hide`／`remove`；對已在目標狀態者冪等 no-op |
+| 審核問題 | `interaction_moderate_qa(questionId, moderation)` | 同上 |
+| 置頂／已回答 | `interaction_set_qa_pinned(questionId, pinned)`、`interaction_set_qa_answered(questionId, answered)` | Q&A 旗標，與審核狀態獨立 |
+| 封鎖／解除封鎖 | `interaction_set_participant_blocked(participantId, blocked)` | 本場次文字互動封鎖；立即定向推送該參與者個人狀態 |
+| 排除／取消排除 | `interaction_set_raffle_excluded(participantId, excluded)` | 抽獎排除名單單筆增減（建立時亦可整批給定） |
+| 執行抽獎 | `interaction_draw_raffle` | 僅抽獎且參加已關閉（`locked`／`revealed`）；結果經廣播與定向個人推送同步 |
 | 揭曉 | `interaction_reveal_activity(correctOptionId?)` | `locked → revealed` 並一次性計分；問答不需給答案，預測必須給正確選項；`revealed` 後重送冪等不重複計分 |
 | 下一題 | `interaction_next_question` | 問答 `revealed` → 下一題 `open`；已是最後一題回 `invalid_input` |
 | 修正預測 | `interaction_correct_prediction(correctOptionId)` | 預測 `revealed`（或揭曉後 `ended`）才可呼叫：沖回原先發放的分數並依新正確選項重新計分；與目前正確選項相同為 no-op |
@@ -97,7 +114,9 @@ Relay 注意事項：
 | `snapshot` | `snapshot` | 狀態更新：廣播為觀眾版（`viewer` 缺席）；定向送給單一參與者時為該人的個人版（含 `viewer`） |
 | `rejected` | `requestId`、`activityId?`、`code`、`message` | 拒絕回應；活動操作/IPC 錯誤以 `requestId=""` 表示 |
 
-`InteractionErrorCode`（snake_case，不變）：`invalid_message`、`invalid_input`、`not_joined`、`no_active_activity`、`activity_not_found`、`activity_closed`、`activity_exists`、`already_submitted`、`wrong_action`、`option_not_found`、`unsupported_action`、`rate_limited`、`host_offline`、`too_many_participants`、`internal`。
+`InteractionErrorCode`（snake_case）：`invalid_message`、`invalid_input`、`not_joined`、`no_active_activity`、`activity_not_found`、`activity_closed`、`activity_exists`、`already_submitted`、`wrong_action`、`option_not_found`、`unsupported_action`、`rate_limited`、`host_offline`、`too_many_participants`、`participant_blocked`（第三階段新增）、`internal`。
+
+- `participant_blocked`：參與者已被主持人本場次封鎖，其文字雲／Q&A 提交（提問、按讚、檢舉）一律拒絕；抽獎參加與既有問答作答不受影響。
 
 - `already_submitted`：`allowChange=false` 的活動中同一參與者再次（新 requestId）提交。
 - `wrong_action`：action 與目前活動種類／題型／投票模式不符（例如對簡答題送 `choice`、對多選投票送單選 `choice`）；先前版本此情形回 `unsupported_action`，已改為正確的 `wrong_action`。
@@ -114,10 +133,13 @@ Relay 注意事項：
    - 問答：`questions` 永遠清空；`tallies`、`correctCount`、`correctOptionId`、`correctText`、`acceptedAnswers`、`songTitle` 在揭曉前全部剔除（`submittedCount` 照常公開）；揭曉後全部公開。
    - 投票：公開即時結果或投票結束後才有 `tallies` 與 `submittedCount`；隱藏期間兩者皆剔除（觀眾無法由封包推算票數，不只是隱藏畫面）。
    - 預測：`tallies`、`correctCount`、`correctOptionId` 在揭曉前剔除；`submittedCount` 照常公開。
-   - `viewer` 永遠缺席。
-3. **個人版（targeted）**：觀眾版再加 `viewer`：`{participantId, submitted, optionId?, optionIds, textSubmitted, correct?, pointsEarned}`。文字作答不回傳內容（僅 `textSubmitted` 布林）。`correct` 只在揭曉計分後出現。VPS 在 join 成功、作答成功、重複請求重送，以及主持人 lock／reveal／correct／end 後以 targeted 推送；Quick 每個 socket 的所有幀皆為個人版。
+   - 文字雲：`wordCloudSubmissions` 永遠清空；`wordCloudEntries` 只含已通過聚合（截斷至 50），`submittedCount` 改為已通過總數。
+   - Q&A：`qaQuestions` 只含已公開問題，`participantId`／`nickname`／`reports` 剔除、`reportCount` 省略，依置頂優先＋新到舊排序並截斷至 20；`submittedCount` 為已公開總數。
+   - 抽獎：`raffleEntrants` 與 `excludedParticipantIds` 永遠清空；`winners` 只含公開 `displayName`（剔除 `participantId`）。
+   - `blockedParticipantIds` 永遠清空；`viewer` 永遠缺席。
+3. **個人版（targeted）**：觀眾版再加 `viewer`：`{participantId, submitted, optionId?, optionIds, textSubmitted, correct?, pointsEarned, textSubmissionCount, askedQuestionIds, likedQuestionIds, reportedQuestionIds, raffleEntered, raffleWon, blocked}`（第三階段欄位皆 additive、缺省為 0／空）。文字作答不回傳內容（僅 `textSubmitted` 布林與計數）。`correct` 只在揭曉計分後出現；`raffleWon` 只在該參與者已抽中後出現。VPS 在 join 成功、作答成功、重複請求重送、抽獎與封鎖後，以及主持人 lock／reveal／correct／end 後以 targeted 推送；Quick 每個 socket 的所有幀皆為個人版。
 
-`InteractionActivityView` 新增 additive 欄位（缺省可忽略）：`questionType?`、`selectionMode?`、`showLiveResults`（true 才輸出）、`durationSecs`（非 0 才輸出）、`startedAt?`、`endsAt?`、`lockedAt?`、`revealedAt?`、`submittedCount`、`correctCount?`、`correctOptionId?`、`correctText?`、`acceptedAnswers`、`questionIndex?`、`totalQuestions?`、`singer?`、`songTitle?`、`questions`（僅完整版）。問答的 `prompt` 為目前題目文字；其餘活動為活動說明。
+`InteractionActivityView` 新增 additive 欄位（缺省可忽略）：`questionType?`、`selectionMode?`、`showLiveResults`（true 才輸出）、`durationSecs`（非 0 才輸出）、`startedAt?`、`endsAt?`、`lockedAt?`、`revealedAt?`、`submittedCount`、`correctCount?`、`correctOptionId?`、`correctText?`、`acceptedAnswers`、`questionIndex?`、`totalQuestions?`、`singer?`、`songTitle?`、`questions`（僅完整版）。第三階段再加：`wordCloudEntries`（公開聚合）、`wordCloudSubmissions`（僅完整版）、`qaQuestions`（主持人含作者與檢舉、觀眾僅公開列）、`winnerCount`（非 0 才輸出）、`entrantCount`、`raffleEntrants`（僅完整版）、`excludedParticipantIds`（僅完整版）、`winners`。問答的 `prompt` 為目前題目文字；其餘活動為活動說明。`InteractionSnapshot.blockedParticipantIds` 僅完整版。
 
 狀態值新增小寫 `locked`、`revealed`。Revision 在單場直播內單調遞增；客戶端僅接受 `revision >= 已見值` 或 `revision == 0`（session reset），遲到舊幀不得使畫面倒退。
 
@@ -135,6 +157,10 @@ Relay 注意事項：
 | `INTERACTION_QUIZ_QUESTIONS_MAX` / `INTERACTION_ACCEPTED_ANSWERS_MAX` | 20 / 20 |
 | `INTERACTION_DURATION_SECS_MIN` / `INTERACTION_DURATION_SECS_MAX` | 5 / 3600（0 = 不限時／由主持人控制） |
 | `INTERACTION_QUIZ_POINTS` / `INTERACTION_PREDICTION_POINTS` | 10 / 10 |
+| `INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS` / `_PER_PARTICIPANT_MAX` / `_COOLDOWN_MS` / `_SUBMISSIONS_MAX` / `_AUDIENCE_ENTRIES_MAX` | 40 字 / 10 / 2000ms / 1000 / 50 |
+| `INTERACTION_QA_TEXT_MAX_CHARS` / `_PER_PARTICIPANT_MAX` / `_COOLDOWN_MS` / `_QUESTIONS_MAX` / `_AUDIENCE_QUESTIONS_MAX` | 120 字 / 5 / 5000ms / 300 / 20 |
+| `INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX` / `_WINNERS_TOTAL_MAX` / `_EXCLUDED_MAX` | 25 / 100 / 100 |
+| `INTERACTION_ENTRY_ID_MAX_CHARS` | 32 |
 | `INTERACTION_GOAL_MAX_STEP` / `INTERACTION_GOAL_DEFAULT_TARGET` | 5 / 100 |
 | `INTERACTION_PARTICIPANTS_MAX` / `INTERACTION_DEDUPE_CAP` | 5000 / 4096 |
 
@@ -144,6 +170,6 @@ Relay 注意事項：
 
 ## 桌面 IPC（Tauri）
 
-見 `desktop/src-tauri/src/lib.rs` 的 `generate_handler!` 與 `desktop/src/lib/bridge.ts`：既有 `interaction_get_state`、`interaction_create_activity`、`interaction_start_activity`、`interaction_update_activity`、`interaction_end_activity`，新增 `interaction_replace_draft_activity`、`interaction_lock_activity`、`interaction_reveal_activity`、`interaction_next_question`、`interaction_correct_prediction`，皆經 `event:interaction` 推送完整版 snapshot；互動資料不共用原有 `event:live` 或 `event:state` 的欄位形狀。
+見 `desktop/src-tauri/src/lib.rs` 的 `generate_handler!` 與 `desktop/src/lib/bridge.ts`：既有 `interaction_get_state`、`interaction_create_activity`、`interaction_start_activity`、`interaction_update_activity`、`interaction_end_activity`，第二階段新增 `interaction_replace_draft_activity`、`interaction_lock_activity`、`interaction_reveal_activity`、`interaction_next_question`、`interaction_correct_prediction`，第三階段新增 `interaction_moderate_word_cloud`、`interaction_moderate_qa`、`interaction_set_qa_pinned`、`interaction_set_qa_answered`、`interaction_set_participant_blocked`、`interaction_set_raffle_excluded`、`interaction_draw_raffle`，皆經 `event:interaction` 推送完整版 snapshot；互動資料不共用原有 `event:live` 或 `event:state` 的欄位形狀。
 
 延伸文件：[互動架構](interaction-architecture.md)、[互動資安模型](interaction-security.md)。

@@ -112,6 +112,56 @@ export interface InteractionActivityInput {
   selectionMode?: InteractionSelectionMode
   showLiveResults?: boolean
   durationSecs?: number
+  winnerCount?: number
+  excludedParticipantIds?: string[]
+}
+
+export type WordCloudSubmissionStatus = 'pending' | 'approved' | 'hidden'
+export type QaQuestionStatus = 'pending' | 'approved' | 'hidden'
+export type ModerationAction = 'approve' | 'hide' | 'remove'
+
+export interface WordCloudEntryView {
+  text: string
+  count: number
+}
+
+export interface WordCloudSubmissionView {
+  id: string
+  text: string
+  participantId: string
+  nickname?: string
+  status: WordCloudSubmissionStatus
+  createdAt: number
+}
+
+export interface QaReportView {
+  participantId: string
+  createdAt: number
+}
+
+export interface QaQuestionView {
+  id: string
+  text: string
+  participantId?: string
+  nickname?: string
+  status: QaQuestionStatus
+  pinned: boolean
+  answered: boolean
+  likeCount: number
+  reportCount?: number
+  reports: QaReportView[]
+  createdAt: number
+}
+
+export interface RaffleEntrantView {
+  participantId: string
+  nickname?: string
+  excluded: boolean
+}
+
+export interface RaffleWinnerView {
+  participantId?: string
+  displayName: string
 }
 
 export interface InteractionTally {
@@ -151,6 +201,14 @@ export interface InteractionActivityView {
   songTitle?: string
   // Host view only (audience snapshots always carry an empty list).
   questions: QuizQuestionInput[]
+  wordCloudEntries: WordCloudEntryView[]
+  wordCloudSubmissions: WordCloudSubmissionView[]
+  qaQuestions: QaQuestionView[]
+  winnerCount?: number
+  entrantCount: number
+  raffleEntrants: RaffleEntrantView[]
+  excludedParticipantIds: string[]
+  winners: RaffleWinnerView[]
 }
 
 export interface InteractionViewerState {
@@ -161,6 +219,13 @@ export interface InteractionViewerState {
   textSubmitted: boolean
   correct?: boolean
   pointsEarned: number
+  textSubmissionCount: number
+  askedQuestionIds: string[]
+  likedQuestionIds: string[]
+  reportedQuestionIds: string[]
+  raffleEntered: boolean
+  raffleWon: boolean
+  blocked: boolean
 }
 
 export interface InteractionReactionCounts {
@@ -190,6 +255,8 @@ export interface InteractionSnapshot {
   goal: InteractionGoal
   leaderboard: InteractionLeaderboardEntry[]
   participantCount: number
+  // Host view only; audience snapshots always carry an empty list.
+  blockedParticipantIds: string[]
   // Host/desktop snapshots never carry a viewer block (audience-only).
   viewer?: InteractionViewerState | null
 }
@@ -208,6 +275,7 @@ export const DEFAULT_INTERACTION_SNAPSHOT: InteractionSnapshot = {
   goal: { current: 0, target: 100 },
   leaderboard: [],
   participantCount: 0,
+  blockedParticipantIds: [],
 }
 
 export interface AppVersionInfo {

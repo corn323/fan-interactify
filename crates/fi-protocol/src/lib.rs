@@ -44,6 +44,46 @@ pub const INTERACTION_DURATION_SECS_MIN: u64 = 5;
 pub const INTERACTION_DURATION_SECS_MAX: u64 = 3_600;
 pub const INTERACTION_QUIZ_POINTS: u64 = 10;
 pub const INTERACTION_PREDICTION_POINTS: u64 = 10;
+pub const INTERACTION_WORD_CLOUD_TEXT_MAX_CHARS: usize = 40;
+pub const INTERACTION_WORD_CLOUD_PER_PARTICIPANT_MAX: usize = 10;
+pub const INTERACTION_WORD_CLOUD_COOLDOWN_MS: u64 = 2_000;
+pub const INTERACTION_WORD_CLOUD_SUBMISSIONS_MAX: usize = 1_000;
+pub const INTERACTION_WORD_CLOUD_AUDIENCE_ENTRIES_MAX: usize = 50;
+pub const INTERACTION_QA_TEXT_MAX_CHARS: usize = 120;
+pub const INTERACTION_QA_PER_PARTICIPANT_MAX: usize = 5;
+pub const INTERACTION_QA_COOLDOWN_MS: u64 = 5_000;
+pub const INTERACTION_QA_QUESTIONS_MAX: usize = 300;
+pub const INTERACTION_QA_AUDIENCE_QUESTIONS_MAX: usize = 20;
+pub const INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX: u64 = 25;
+pub const INTERACTION_RAFFLE_WINNERS_TOTAL_MAX: usize = 100;
+pub const INTERACTION_RAFFLE_EXCLUDED_MAX: usize = 100;
+pub const INTERACTION_ENTRY_ID_MAX_CHARS: usize = 32;
+
+/// Display form of audience free text (word-cloud words, Q&A questions):
+/// Unicode NFC, trim, collapse internal whitespace runs to one space, drop
+/// zero-width characters, preserve case and punctuation. The equality key
+/// for word-cloud aggregation is `normalize_interaction_answer` applied to
+/// this display form, so case/whitespace-only variants merge while
+/// different wording or punctuation stays distinct.
+pub fn normalize_interaction_display_text(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.nfc() {
+        if matches!(ch, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
 /// Normalize a free-text answer for equality judging (short-answer / song
 /// guess): Unicode NFC, trim, collapse internal whitespace runs to one
@@ -681,6 +721,16 @@ pub struct InteractionActivityInput {
     pub show_live_results: bool,
     #[serde(default, rename = "durationSecs", skip_serializing_if = "is_zero_u64")]
     pub duration_secs: u64,
+    /// Raffle only: winners drawn per draw (1..=25; 0/absent means 1).
+    #[serde(default, rename = "winnerCount", skip_serializing_if = "is_zero_u64")]
+    pub winner_count: u64,
+    /// Raffle only: participant ids excluded from eligibility at create.
+    #[serde(
+        default,
+        rename = "excludedParticipantIds",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub excluded_participant_ids: Vec<String>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -692,6 +742,111 @@ pub struct InteractionTally {
     #[serde(rename = "optionId")]
     pub option_id: String,
     pub count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WordCloudSubmissionStatus {
+    Pending,
+    Approved,
+    Hidden,
+}
+
+/// One aggregated word-cloud row: an approved display text and how many
+/// approved submissions normalized to it. Published to the audience.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordCloudEntryView {
+    pub text: String,
+    pub count: u64,
+}
+
+/// One raw word-cloud submission. Host view only: pending/hidden words
+/// must never reach audience or OBS snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordCloudSubmissionView {
+    pub id: String,
+    pub text: String,
+    #[serde(rename = "participantId")]
+    pub participant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    pub status: WordCloudSubmissionStatus,
+    #[serde(rename = "createdAt")]
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QaQuestionStatus {
+    Pending,
+    Approved,
+    Hidden,
+}
+
+/// One audience report against a Q&A question. Host view only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QaReportView {
+    #[serde(rename = "participantId")]
+    pub participant_id: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: u64,
+}
+
+/// One Q&A question. Audience snapshots carry only approved questions
+/// with `participantId`/`nickname`/`reports` stripped and
+/// `reportCount` omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QaQuestionView {
+    pub id: String,
+    pub text: String,
+    #[serde(
+        rename = "participantId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub participant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    pub status: QaQuestionStatus,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub answered: bool,
+    #[serde(rename = "likeCount", default)]
+    pub like_count: u64,
+    #[serde(rename = "reportCount", default, skip_serializing_if = "is_zero_u64")]
+    pub report_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<QaReportView>,
+    #[serde(rename = "createdAt")]
+    pub created_at: u64,
+}
+
+/// One raffle entrant. Host view only (the audience receives only the
+/// entrant count and, after a draw, the winners).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaffleEntrantView {
+    #[serde(rename = "participantId")]
+    pub participant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(default)]
+    pub excluded: bool,
+}
+
+/// One raffle winner. `displayName` is safe to show everywhere
+/// (nickname, or `觀眾-` + the first 6 participant-id characters).
+/// `participantId` is host-only and stripped from audience snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaffleWinnerView {
+    #[serde(
+        rename = "participantId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub participant_id: Option<String>,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -790,6 +945,50 @@ pub struct InteractionActivityView {
     /// filter always clears it). Lets the host UI re-edit a draft quiz.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<QuizQuestionInput>,
+    /// Word cloud: approved words aggregated by normalized text, sorted
+    /// by count desc then text asc. The audience filter caps this list.
+    #[serde(
+        rename = "wordCloudEntries",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub word_cloud_entries: Vec<WordCloudEntryView>,
+    /// Word cloud: every raw submission (host view only; the audience
+    /// filter always clears it so pending words never leak).
+    #[serde(
+        rename = "wordCloudSubmissions",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub word_cloud_submissions: Vec<WordCloudSubmissionView>,
+    /// Q&A: all questions in the host view; audience snapshots carry
+    /// only approved questions, stripped and capped (see protocol doc).
+    #[serde(rename = "qaQuestions", default, skip_serializing_if = "Vec::is_empty")]
+    pub qa_questions: Vec<QaQuestionView>,
+    /// Raffle: winners drawn per draw (1..=25).
+    #[serde(rename = "winnerCount", default, skip_serializing_if = "is_zero_u64")]
+    pub winner_count: u64,
+    /// Raffle: number of participants who entered (all statuses).
+    #[serde(rename = "entrantCount", default)]
+    pub entrant_count: u64,
+    /// Raffle: entrant roster (host view only; audience filter clears).
+    #[serde(
+        rename = "raffleEntrants",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub raffle_entrants: Vec<RaffleEntrantView>,
+    /// Raffle: excluded participant ids (host view only).
+    #[serde(
+        rename = "excludedParticipantIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub excluded_participant_ids: Vec<String>,
+    /// Raffle: winners drawn so far this activity (public display names;
+    /// participant ids are host-only). Empty until the first draw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub winners: Vec<RaffleWinnerView>,
 }
 
 /// Per-participant state. Present only in snapshots addressed to one
@@ -812,6 +1011,29 @@ pub struct InteractionViewerState {
     pub correct: Option<bool>,
     #[serde(default, rename = "pointsEarned")]
     pub points_earned: u64,
+    /// Word cloud / Q&A: how many text items this participant has
+    /// submitted to the current activity.
+    #[serde(default, rename = "textSubmissionCount")]
+    pub text_submission_count: u64,
+    /// Q&A: ids of questions this participant asked (any status), used
+    /// to mark own questions and pending ones after reconnect.
+    #[serde(default, rename = "askedQuestionIds")]
+    pub asked_question_ids: Vec<String>,
+    /// Q&A: ids of questions this participant liked.
+    #[serde(default, rename = "likedQuestionIds")]
+    pub liked_question_ids: Vec<String>,
+    /// Q&A: ids of questions this participant reported.
+    #[serde(default, rename = "reportedQuestionIds")]
+    pub reported_question_ids: Vec<String>,
+    /// Raffle: this participant entered the current raffle.
+    #[serde(default, rename = "raffleEntered")]
+    pub raffle_entered: bool,
+    /// Raffle: this participant is among the drawn winners so far.
+    #[serde(default, rename = "raffleWon")]
+    pub raffle_won: bool,
+    /// This participant is blocked from text interactions this session.
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -863,6 +1085,14 @@ pub struct InteractionSnapshot {
     pub leaderboard: Vec<InteractionLeaderboardEntry>,
     #[serde(rename = "participantCount", default)]
     pub participant_count: usize,
+    /// Session-scoped text-interaction blocks (host view only; audience
+    /// snapshots always carry an empty list so no blocked id leaks).
+    #[serde(
+        rename = "blockedParticipantIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub blocked_participant_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<InteractionViewerState>,
 }
@@ -878,6 +1108,7 @@ impl Default for InteractionSnapshot {
             goal: InteractionGoal::default(),
             leaderboard: Vec::new(),
             participant_count: 0,
+            blocked_participant_ids: Vec::new(),
             viewer: None,
         }
     }
@@ -922,6 +1153,20 @@ pub enum InteractionAction {
     Text {
         text: String,
     },
+    WordCloudSubmit {
+        text: String,
+    },
+    QaAsk {
+        text: String,
+    },
+    QaLike {
+        #[serde(rename = "questionId")]
+        question_id: String,
+    },
+    QaReport {
+        #[serde(rename = "questionId")]
+        question_id: String,
+    },
     RaffleEnter,
 }
 
@@ -958,6 +1203,7 @@ pub enum InteractionErrorCode {
     RateLimited,
     HostOffline,
     TooManyParticipants,
+    ParticipantBlocked,
     Internal,
 }
 
@@ -1481,5 +1727,100 @@ mod tests {
             "punctuation must not be folded away"
         );
         assert_eq!(normalize_interaction_answer("   "), "");
+    }
+
+    #[test]
+    fn phase3_wire_shapes_and_display_normalization() {
+        // New client actions round-trip with snake_case kinds.
+        for (wire, expected) in [
+            (
+                r#"{"kind":"word_cloud_submit","text":"晴天"}"#,
+                InteractionAction::WordCloudSubmit {
+                    text: "晴天".into(),
+                },
+            ),
+            (
+                r#"{"kind":"qa_ask","text":"今天會唱什麼？"}"#,
+                InteractionAction::QaAsk {
+                    text: "今天會唱什麼？".into(),
+                },
+            ),
+            (
+                r#"{"kind":"qa_like","questionId":"q3"}"#,
+                InteractionAction::QaLike {
+                    question_id: "q3".into(),
+                },
+            ),
+            (
+                r#"{"kind":"qa_report","questionId":"q3"}"#,
+                InteractionAction::QaReport {
+                    question_id: "q3".into(),
+                },
+            ),
+        ] {
+            let action: InteractionAction = serde_json::from_str(wire).unwrap();
+            assert_eq!(action, expected, "{wire}");
+            assert_eq!(serde_json::to_string(&action).unwrap(), wire);
+        }
+
+        // Raffle activity input fields; legacy inputs default to 0/empty.
+        let raffle: InteractionActivityInput = serde_json::from_str(
+            r#"{"kind":"raffle","title":"抽獎","winnerCount":3,"excludedParticipantIds":["p1","p2"]}"#,
+        )
+        .unwrap();
+        assert_eq!(raffle.winner_count, 3);
+        assert_eq!(raffle.excluded_participant_ids, vec!["p1", "p2"]);
+        let legacy: InteractionActivityInput =
+            serde_json::from_str(r#"{"kind":"word-cloud","title":"文字雲"}"#).unwrap();
+        assert_eq!(legacy.winner_count, 0);
+        assert!(legacy.excluded_participant_ids.is_empty());
+
+        // New error code wire name.
+        assert_eq!(
+            serde_json::to_string(&InteractionErrorCode::ParticipantBlocked).unwrap(),
+            r#""participant_blocked""#
+        );
+
+        // Phase-3 activity view fields round-trip; legacy activity JSON
+        // without them parses with defaults (old Relay tolerance).
+        let wire = r#"{"protocolVersion":1,"revision":9,"updatedAt":5,"primaryActivity":{"id":"a1","kind":"qa","status":"open","title":"提問時間","allowChange":false,"createdAt":1,"updatedAt":1,"testCount":0,"tallies":[],"submittedCount":0,"qaQuestions":[{"id":"q1","text":"會唱晴天嗎？","status":"approved","pinned":true,"answered":false,"likeCount":4,"createdAt":2}],"winnerCount":0,"entrantCount":0},"reactions":{"heart":0,"clap":0,"fire":0,"laugh":0},"goal":{"current":0,"target":100},"leaderboard":[],"participantCount":3,"viewer":{"participantId":"p9","submitted":false,"optionIds":[],"textSubmitted":false,"pointsEarned":0,"textSubmissionCount":1,"askedQuestionIds":["q1"],"likedQuestionIds":["q1"],"reportedQuestionIds":[],"raffleEntered":false,"raffleWon":false,"blocked":true}}"#;
+        let parsed: InteractionSnapshot = serde_json::from_str(wire).unwrap();
+        let activity = parsed.primary_activity.as_ref().unwrap();
+        assert_eq!(activity.qa_questions.len(), 1);
+        assert_eq!(activity.qa_questions[0].id, "q1");
+        assert!(activity.qa_questions[0].pinned);
+        assert_eq!(activity.qa_questions[0].like_count, 4);
+        assert_eq!(activity.qa_questions[0].report_count, 0);
+        let viewer = parsed.viewer.as_ref().unwrap();
+        assert_eq!(viewer.text_submission_count, 1);
+        assert_eq!(viewer.asked_question_ids, vec!["q1".to_string()]);
+        assert!(viewer.blocked);
+        // Serializing omits the empty host-only collections and the
+        // zero raffle/report counters (v1 peers see known shapes only).
+        let out = serde_json::to_string(&parsed).unwrap();
+        assert!(!out.contains("wordCloudSubmissions"), "{out}");
+        assert!(!out.contains("raffleEntrants"), "{out}");
+        assert!(!out.contains("reportCount"), "{out}");
+        assert_eq!(
+            serde_json::from_str::<InteractionSnapshot>(&out).unwrap(),
+            parsed
+        );
+
+        // Display normalization preserves case/punctuation, collapses
+        // whitespace and NFC-composes; the equality key additionally
+        // folds case (word-cloud aggregation merge rule).
+        assert_eq!(
+            normalize_interaction_display_text("  Hello   World "),
+            "Hello World"
+        );
+        assert_eq!(normalize_interaction_display_text("cafe\u{301}"), "café");
+        assert_eq!(
+            normalize_interaction_answer(&normalize_interaction_display_text("HELLO")),
+            normalize_interaction_answer(&normalize_interaction_display_text("hello"))
+        );
+        assert_ne!(
+            normalize_interaction_answer(&normalize_interaction_display_text("晴天!")),
+            normalize_interaction_answer(&normalize_interaction_display_text("晴天"))
+        );
     }
 }

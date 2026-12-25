@@ -272,6 +272,77 @@ fn interaction_correct_prediction(
 }
 
 #[tauri::command]
+fn interaction_moderate_word_cloud(
+    app: tauri::AppHandle,
+    submission_id: String,
+    moderation: String,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_moderate_word_cloud(&submission_id, &moderation)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_moderate_qa(
+    app: tauri::AppHandle,
+    question_id: String,
+    moderation: String,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_moderate_qa(&question_id, &moderation)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_set_qa_pinned(
+    app: tauri::AppHandle,
+    question_id: String,
+    pinned: bool,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_set_qa_pinned(&question_id, pinned)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_set_qa_answered(
+    app: tauri::AppHandle,
+    question_id: String,
+    answered: bool,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_set_qa_answered(&question_id, answered)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_set_participant_blocked(
+    app: tauri::AppHandle,
+    participant_id: String,
+    blocked: bool,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_set_participant_blocked(&participant_id, blocked)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_set_raffle_excluded(
+    app: tauri::AppHandle,
+    participant_id: String,
+    excluded: bool,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_set_raffle_excluded(&participant_id, excluded)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_draw_raffle(app: tauri::AppHandle) -> Result<InteractionActivityView, String> {
+    svc(&app).interaction_draw_raffle().map_err(interaction_err)
+}
+
+#[tauri::command]
 async fn generate_short_url(
     app: tauri::AppHandle,
     force: Option<bool>,
@@ -534,6 +605,13 @@ pub fn run() {
             interaction_reveal_activity,
             interaction_next_question,
             interaction_correct_prediction,
+            interaction_moderate_word_cloud,
+            interaction_moderate_qa,
+            interaction_set_qa_pinned,
+            interaction_set_qa_answered,
+            interaction_set_participant_blocked,
+            interaction_set_raffle_excluded,
+            interaction_draw_raffle,
             generate_short_url,
             service_start,
             service_stop,

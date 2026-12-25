@@ -1,6 +1,6 @@
-# 直播互動架構（第一、二階段）
+# 直播互動架構（第一、二、三階段）
 
-本文件描述與原「螢光棒」平行的**直播互動**架構。第一階段（2.1.0 基礎版本 `52e8251`）已完成獨立狀態、協定、Quick／VPS 連線與連線測試資料流；第二階段（本輪）在此基礎上新增正式模組：**問答／猜歌、即時投票、預測**。即時反應、共同目標、排行榜、觀眾連線與 OBS Snapshot 行為保持相容。文字雲、Q&A、抽獎等其他模組本輪未實作。工作區版本仍為 `2.0.0`。
+本文件描述與原「螢光棒」平行的**直播互動**架構。第一階段（2.1.0 基礎版本 `52e8251`）已完成獨立狀態、協定、Quick／VPS 連線與連線測試資料流；第二階段新增正式模組：**問答／猜歌、即時投票、預測**；第三階段（本輪）在同一狀態機與傳輸上新增 **文字雲、Q&A（觀眾提問＋檢舉）、抽獎**。即時反應、共同目標、排行榜、觀眾連線與 OBS Snapshot 行為保持相容。工作區版本仍為 `2.0.0`。
 
 ## 設計邊界
 
@@ -21,9 +21,9 @@
 | `crates/fi-relay/src/{ws,store,app,config,internal}.rs` | `/interactive` 靜態頁、互動訊息轉送、每節點 revision 快取、獨立限流、host offline 回應（本輪未改，待 VPS 同步） |
 | `desktop/src-tauri/src/lib.rs` | `build_paths` 目錄、interaction commands（含 reveal／lock／next／correct）、`event:interaction` pump |
 | `desktop/src/lib/{types,bridge,store.svelte}.ts` | 前端互動型別、IPC、state/actions、snapshot revision 單調守衛 |
-| `desktop/src/pages/Interaction.svelte` | 「直播互動」分頁：加入連結、模組入口與建立精靈（問答題型編輯器／投票／預測）、活動狀態機操作（開始／鎖定／揭曉／下一題／修正預測／結束）、即時反應、共同目標、排行榜、OBS 圖層連結 |
-| `interactive/` | 觀眾互動頁：只顯示目前真正開放的操作（選項／文字作答、送出與更新、揭曉結果、已提交狀態與本地倒數顯示） |
-| `interactivePage/` | OBS 互動透明圖層：活動、伺服器已公布的結果列、排行榜前五名（被動渲染） |
+| `desktop/src/pages/Interaction.svelte` | 「直播互動」分頁：加入連結、模組入口與建立精靈（問答題型編輯器／投票／預測／文字雲／Q&A／抽獎）、活動狀態機操作（開始／鎖定／揭曉／下一題／修正預測／結束／審核／置頂／已回答／封鎖／排除／抽獎）、即時反應、共同目標、排行榜、OBS 圖層連結 |
+| `interactive/` | 觀眾互動頁：只顯示目前真正開放的操作（選項／文字作答、文字雲提交與公開詞雲、Q&A 提問／按讚／檢舉、抽獎參加與結果、揭曉結果、已提交狀態與本地倒數顯示） |
+| `interactivePage/` | OBS 互動透明圖層：活動、伺服器已公布的結果列、文字雲、已公開 Q&A（置頂／已回答）、抽獎得獎者、排行榜前五名（被動渲染） |
 
 `interactionPage/`（原螢光棒 OBS）、`interactive/`（觀眾互動頁）、`interactivePage/`（OBS 互動圖層）是三個不同目錄，打包時各自對應 `desktop/resources/interactionPage`、`interactive`、`interactivePage`。
 
@@ -63,7 +63,7 @@ OBS interactivePage/ ──本機 3002 /interaction/live──▶ fi-core 觀眾
 
 Relay 在每個節點本機快取最近一次觀眾版 `snapshot`，只接受 `revision > cached` 的 broadcast；重連的 client 會收到包含快取 snapshot 的 `welcome`，再由主持人以 targeted 個人版補齊自己的提交狀態。`interaction` 與螢光棒 `relay`/`signal` 使用**獨立**的 5 秒 12 則限流視窗，互不耗盡。主持人操作（lock／reveal／correct／end）後，主持端會對已提交參與者逐一以 targeted 通道推送個人版，使揭曉後的 `correct`／`pointsEarned` 在 VPS 模式即時送達（廣播本身不攜帶個人資料）。
 
-## 狀態模型（第二階段）
+## 狀態模型（第二、三階段）
 
 - `InteractionManager` 是唯一權威：活動狀態、伺服器期限、作答判定、去重、計分皆在此判定；桌面、觀眾頁與 OBS 只渲染 snapshot。
 - 三種 snapshot 檢視（完整／觀眾／個人）定義與過濾規則見 `interaction-protocol.md`「Snapshot 形狀」。觀眾版是唯一能離開本機的形狀。
@@ -71,7 +71,11 @@ Relay 在每個節點本機快取最近一次觀眾版 `snapshot`，只接受 `r
 - 問答：活動包含 1..=20 題，每題有自己的題型、選項／可接受答案、作答秒數與提交表；目前題目隨活動檢視輸出（`prompt` 為題目文字、`questionIndex`/`totalQuestions` 標示進度）。猜歌題的 `singer` 公開、`songTitle` 與可接受答案僅揭曉後公開。
 - 投票：單選／多選、主持人自訂選項、投票秒數或手動結束、`showLiveResults` 控制即時可見性（原始資料層級過濾，非僅隱藏畫面）。投票不計分。
 - 預測：單選、主持人手動（或逾時自動）鎖定、揭曉時由主持人指定正確選項並一次性計分（每答對 10 分）。不是賭博：無投注、虛擬貨幣或付費機制。揭曉後只能以明確的「修正預測」操作（沖回原分數並依新答案重新計分）更動結果。
-- 計分：排行榜只累積問答與預測分數（各 10 分／題），同場跨活動累積；反應、共同目標、投票、連線測試不計分（沿用既有 participant score 累積與前 10 名截斷）。揭曉前不計分，故即時排行榜不會提前洩漏答案。
+- 文字雲（第三階段）：提交只在 `open` 接受，逐筆以 `pending` 入庫；聚合鍵 = 顯示形式（NFC／摺疊空白／保留大小寫）再經 `normalize_interaction_answer`（小寫），標點或措辭不同不合併。主持人逐筆通過／隱藏／移除（`remove` 為刪列，其餘兩態可互轉）；公開聚合只計 `approved`，依數量降冪排序、觀眾截斷 50。冷卻與上限皆由 Core 執行（每人 10 個、2 秒冷卻、總量 1000 筆）；觀眾頁、OBS 與桌面端一律純文字渲染。
+- Q&A（第三階段）：提問待審核，通過後公開（置頂優先＋新到舊、觀眾截斷 20、OBS 渲染前 12），隱藏只影響公開檢視、移除刪列。按讚與檢舉以參與者集合去重（`already_submitted`），檢舉人與數量只存在於主持人檢視；公開列不含作者識別。封鎖是 Session 範圍的參與者集合：被封鎖者四種文字提交回 `participant_blocked`，其 `viewer.blocked` 與 `blockedParticipantIds`（僅主持人）即時同步，Session reset 清除，不建永久名單、不影響抽獎參加與問答作答。
+- 抽獎（第三階段）：狀態機沿用 `draft → open → locked → revealed`，`open` 為參加開放、`locked` 為參加截止、`revealed` 為已抽出首批。`draw_raffle` 在單一 Mutex 臨界區內以 `rand::thread_rng`（OS 亂數種子注入）部分 Fisher–Yates 無放回抽選，候選 = 參加者 − 排除名單 − 已得獎者；重複抽選 append 且絕不重複得獎者，每場上限 100。參加、關閉與抽獎的競態由同一把鎖序列化；重送 `requestId` 冪等、不同 `requestId` 重複參加回 `already_submitted`，重連由個人檢視的 `raffleEntered`／`raffleWon` 恢復。
+- 幀大小：觀眾版與個人版 snapshot 須低於 Relay Host 入站 16 KiB 上限，上述截斷上限即為此預算設計，Core 單測以最長 CJK 輸入逐一驗證序列化長度。
+- 計分：排行榜只累積問答與預測分數（各 10 分／題），同場跨活動累積；反應、共同目標、投票、連線測試、文字雲、Q&A、抽獎不計分（沿用既有 participant score 累積與前 10 名截斷）。揭曉前不計分，故即時排行榜不會提前洩漏答案。
 - 去重雙層：`(participantId, requestId)` 請求層冪等（重送只定向重送目前狀態）＋參與者提交層（`allowChange=false` 時 `already_submitted`；`true` 時覆寫）。斷線重連經身分續連恢復同一參與者身分。
 - 期限：`endsAt` 由伺服器在開始／換題時以伺服器時間設定；提交時在套用前先做逾時轉換（拒絕遲到作答），`app_service` 的 500ms tick 任務負責讓躍遷在無流量時也能被發布（`InteractionManager::tick_expire`）。觀眾與桌面倒數僅為本地顯示。
 - 每場 `start_service` 會 `reset_session()`（revision 回 0、清空狀態含分數與作答）；30 秒未送達的 socket、心跳與 TTL 行為沿用既有機制。排行榜不跨場持久化，觀眾答案不寫 SQLite。
@@ -90,9 +94,9 @@ Relay 在每個節點本機快取最近一次觀眾版 `snapshot`，只接受 `r
 
 ## 驗證
 
-- Rust：`fi-protocol` 與 `fi-core` 單元測試（新增問答判定與不外洩、投票隱藏／多選、預測揭曉與修正、伺服器期限、草稿修改、第一階段回歸）、`fi-core` 整合測試（本機伺服器與 WS 流程）。
-- 格式／Clippy：`cargo fmt --check` 通過；Clippy 僅剩 `large_enum_variant` 警告（需 Relay 同步才能 Box 化，見協定文件）。
-- 前端：`desktop` 的 `npm run check` 與 `npm run build` 通過；`interactive/interactive.js`、`interactivePage/obs.js` 經 `node --check`。
-- CI/CD：本輪依指示不處理、不修改 `.github/workflows/`；既有 CI 問題留待 2.1.0 功能完成後統一處理。
+- Rust：`fi-protocol` 與 `fi-core` 單元測試（問答判定與不外洩、投票隱藏／多選、預測揭曉與修正、伺服器期限、草稿修改、第一階段回歸，外加第三階段文字雲正規化合併與待審核不外洩、Q&A 審核／按讚檢舉去重／置頂已回答／封鎖、抽獎參加防重／排除／重抽不重複、觀眾幀大小預算）；`fi-core` 整合測試（本機伺服器與 WS 流程，含第三階段文字雲審核＋封鎖拒絕與抽獎得獎個人狀態的 Quick 端到端）。
+- 格式／Clippy：`cargo fmt --check` 通過；Clippy 僅剩既有的 `large_enum_variant` 警告（需 Relay 同步才能 Box 化，見協定文件）。
+- 前端：`desktop` 的 `npm run check` 與 `npm run build` 通過；`interactive/interactive.js`、`interactivePage/obs.js` 經 `node --check`，並以本機 Edge headless＋mock WS 實際渲染三種第三階段活動快照（詞雲計數、Q&A 徽章／按讚、抽獎得獎者）目視確認。
+- CI/CD：依指示全面暫停：未修改 `.github/workflows/`、未 push、未觸發任何遠端流程；既有 CI 問題留待 2.1.0 功能完成後統一處理。
 
 延伸文件：[互動協定](interaction-protocol.md)、[互動資安模型](interaction-security.md)。

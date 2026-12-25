@@ -256,6 +256,48 @@ class AppStore {
     })
   }
 
+  async moderateWordCloud(submissionId: string, moderation: string): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionModerateWordCloud(submissionId, moderation)
+    })
+  }
+
+  async moderateQa(questionId: string, moderation: string): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionModerateQa(questionId, moderation)
+    })
+  }
+
+  async setQaPinned(questionId: string, pinned: boolean): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionSetQaPinned(questionId, pinned)
+    })
+  }
+
+  async setQaAnswered(questionId: string, answered: boolean): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionSetQaAnswered(questionId, answered)
+    })
+  }
+
+  async setParticipantBlocked(participantId: string, blocked: boolean): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionSetParticipantBlocked(participantId, blocked)
+    })
+  }
+
+  async setRaffleExcluded(participantId: string, excluded: boolean): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionSetRaffleExcluded(participantId, excluded)
+    })
+  }
+
+  async drawRaffle(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionDrawRaffle()
+    })
+  }
+
   applyState(next: AppRuntimeState): void {
     // Command responses carry a snapshot taken before the response was
     // sent; a state event emitted after that snapshot may already have

@@ -29,7 +29,7 @@ const TTL_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 
 use crate::assets::WavingItemStore;
 use crate::database::AppDatabase;
-use crate::interaction::{InteractionError, InteractionManager};
+use crate::interaction::{InteractionError, InteractionManager, ModerationAction};
 use crate::live_state::LiveState;
 use crate::servers::{build_quick_interaction_join_url, ServerCtx, LOCAL_PORT, PUBLIC_PORT};
 use crate::session_token::SessionToken;
@@ -446,6 +446,98 @@ impl AppService {
             message: "修正結果後找不到活動資料。".into(),
             activity_id: None,
         })
+    }
+
+    fn interaction_view_result(
+        &self,
+        snapshot: InteractionSnapshot,
+        missing: &str,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: missing.into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_moderate_word_cloud(
+        &self,
+        submission_id: &str,
+        action: &str,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let action = ModerationAction::parse(action)?;
+        let snapshot = self
+            .interaction
+            .moderate_word_cloud(submission_id, action)?;
+        self.interaction_view_result(snapshot, "審核詞語後找不到活動資料。")
+    }
+
+    pub fn interaction_moderate_qa(
+        &self,
+        question_id: &str,
+        action: &str,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let action = ModerationAction::parse(action)?;
+        let snapshot = self.interaction.moderate_qa(question_id, action)?;
+        self.interaction_view_result(snapshot, "審核問題後找不到活動資料。")
+    }
+
+    pub fn interaction_set_qa_pinned(
+        &self,
+        question_id: &str,
+        pinned: bool,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.set_qa_pinned(question_id, pinned)?;
+        self.interaction_view_result(snapshot, "置頂問題後找不到活動資料。")
+    }
+
+    pub fn interaction_set_qa_answered(
+        &self,
+        question_id: &str,
+        answered: bool,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.set_qa_answered(question_id, answered)?;
+        self.interaction_view_result(snapshot, "標記問題後找不到活動資料。")
+    }
+
+    pub fn interaction_set_participant_blocked(
+        &self,
+        participant_id: &str,
+        blocked: bool,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self
+            .interaction
+            .set_participant_blocked(participant_id, blocked)?;
+        // The blocked participant's own viewer block must flip promptly
+        // in VPS mode (their next text submit is rejected either way).
+        self.send_interaction_viewer_snapshot(participant_id);
+        self.interaction_view_result(snapshot, "封鎖狀態更新後找不到活動資料。")
+    }
+
+    pub fn interaction_set_raffle_excluded(
+        &self,
+        participant_id: &str,
+        excluded: bool,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self
+            .interaction
+            .set_raffle_excluded(participant_id, excluded)?;
+        self.interaction_view_result(snapshot, "更新排除名單後找不到活動資料。")
+    }
+
+    pub fn interaction_draw_raffle(&self) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.draw_raffle()?;
+        // Winners must learn their personal `raffleWon` state in VPS
+        // mode; entrants get the updated public winners via broadcast.
+        self.push_interaction_viewer_snapshots();
+        self.interaction_view_result(snapshot, "抽獎後找不到活動資料。")
     }
 
     /// After a host transition that changes personal judging state

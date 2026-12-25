@@ -22,7 +22,7 @@
     { key: 'laugh', label: '笑聲' },
   ] as const
 
-  type ModuleKind = 'quiz' | 'vote' | 'prediction' | 'test'
+  type ModuleKind = 'quiz' | 'vote' | 'prediction' | 'test' | 'word-cloud' | 'qa' | 'raffle'
 
   interface QuestionDraft {
     questionType: QuizQuestionType
@@ -101,6 +101,9 @@
         case 'quiz': return '問答／猜歌'
         case 'vote': return activity.selectionMode === 'multiple' ? '投票（多選）' : '投票（單選）'
         case 'prediction': return '預測'
+        case 'word-cloud': return '文字雲'
+        case 'qa': return 'Q&A 提問'
+        case 'raffle': return '抽獎'
         case 'test': return '連線測試'
         default: return ''
       }
@@ -128,6 +131,29 @@
 
   function tallyCount(optionId: string): number {
     return activity?.tallies.find(t => t.optionId === optionId)?.count ?? 0
+  }
+
+  // Phase 3 host views. Arrays may be absent on the wire when empty,
+  // so every access goes through these guards.
+  const wordSubmissions = $derived(activity?.wordCloudSubmissions ?? [])
+  const wordEntries = $derived(activity?.wordCloudEntries ?? [])
+  const qaQuestionsAll = $derived(activity?.qaQuestions ?? [])
+  const raffleEntrants = $derived(activity?.raffleEntrants ?? [])
+  const raffleWinners = $derived(activity?.winners ?? [])
+  const blockedIds = $derived(snapshot.blockedParticipantIds ?? [])
+  const wordPending = $derived(wordSubmissions.filter(s => s.status === 'pending'))
+  const wordApprovedSubs = $derived(wordSubmissions.filter(s => s.status === 'approved'))
+  const wordHiddenSubs = $derived(wordSubmissions.filter(s => s.status === 'hidden'))
+  const qaPending = $derived(qaQuestionsAll.filter(q => q.status === 'pending'))
+  const qaApproved = $derived(qaQuestionsAll.filter(q => q.status === 'approved'))
+  const qaHidden = $derived(qaQuestionsAll.filter(q => q.status === 'hidden'))
+  const raffleWinnerIdSet = $derived(new Set(raffleWinners.map(w => w.participantId ?? '')))
+  const raffleEligibleCount = $derived(
+    raffleEntrants.filter(e => !e.excluded && !raffleWinnerIdSet.has(e.participantId)).length,
+  )
+
+  function participantDisplay(nickname: string | undefined, participantId: string): string {
+    return nickname || `觀眾 ${participantId.slice(0, 6) || '匿名'}`
   }
 
   function tallyPercent(optionId: string): number {
@@ -214,6 +240,10 @@
   let voteDuration = $state(0)
   let predOptions = $state<InteractionOption[]>([blankOption(), blankOption()])
   let predDuration = $state(0)
+  let textDuration = $state(0)
+  let raffleWinnerCount = $state(1)
+  let raffleExcludedText = $state('')
+  let raffleDuration = $state(0)
 
   function resetBuilderFor(kind: ModuleKind): void {
     moduleKind = kind
@@ -233,7 +263,7 @@
     editingDraft = true
     builderOpen = true
     builderHint = null
-    moduleKind = current.kind === 'quiz' || current.kind === 'vote' || current.kind === 'prediction' || current.kind === 'test'
+    moduleKind = current.kind === 'quiz' || current.kind === 'vote' || current.kind === 'prediction' || current.kind === 'test' || current.kind === 'word-cloud' || current.kind === 'qa' || current.kind === 'raffle'
       ? current.kind
       : 'quiz'
     builderTitle = current.title
@@ -263,6 +293,14 @@
     else if (current.kind === 'prediction') {
       predOptions = current.options.map(o => ({ ...o }))
       predDuration = current.durationSecs ?? 0
+    }
+    else if (current.kind === 'word-cloud' || current.kind === 'qa') {
+      textDuration = current.durationSecs ?? 0
+    }
+    else if (current.kind === 'raffle') {
+      raffleWinnerCount = current.winnerCount ?? 1
+      raffleExcludedText = (current.excludedParticipantIds ?? []).join('\n')
+      raffleDuration = current.durationSecs ?? 0
     }
   }
 
@@ -397,6 +435,53 @@
         durationSecs: voteDuration,
       }
     }
+    if (moduleKind === 'word-cloud' || moduleKind === 'qa') {
+      if (textDuration !== 0 && (textDuration < 5 || textDuration > 3600)) {
+        builderHint = '活動時間需為 0（不限時）或 5 到 3600 秒。'
+        return null
+      }
+      return {
+        kind: moduleKind,
+        title,
+        prompt,
+        options: [],
+        allowChange: false,
+        correctOptionId: null,
+        durationSecs: textDuration,
+      }
+    }
+    if (moduleKind === 'raffle') {
+      if (!Number.isInteger(raffleWinnerCount) || raffleWinnerCount < 1 || raffleWinnerCount > 25) {
+        builderHint = '每批得獎人數需為 1 到 25 人。'
+        return null
+      }
+      if (raffleDuration !== 0 && (raffleDuration < 5 || raffleDuration > 3600)) {
+        builderHint = '參加開放時間需為 0（由主持人手動關閉）或 5 到 3600 秒。'
+        return null
+      }
+      const excluded = raffleExcludedText.split('\n').map(s => s.trim()).filter(Boolean)
+      if (excluded.length > 100) {
+        builderHint = '排除名單最多 100 人。'
+        return null
+      }
+      for (const id of excluded) {
+        if (id.length > 64 || !/^[A-Za-z0-9_-]+$/.test(id)) {
+          builderHint = '排除名單只能填參與者識別（英數字、-、_，每行一個）。'
+          return null
+        }
+      }
+      return {
+        kind: 'raffle',
+        title,
+        prompt,
+        options: [],
+        allowChange: false,
+        correctOptionId: null,
+        durationSecs: raffleDuration,
+        winnerCount: raffleWinnerCount,
+        excludedParticipantIds: excluded,
+      }
+    }
     // prediction
     const opts = cleanOptions(predOptions)
     if (!opts) {
@@ -502,13 +587,13 @@
   <header class="interaction-head">
     <div>
       <p class="eyebrow">
-        問答・投票・預測
+        問答・投票・預測・文字雲・Q&A・抽獎
       </p>
       <h1 class="page-title">
         直播互動
       </h1>
       <p class="page-subtitle">
-        管理獨立於螢光棒的互動狀態；問答、投票與預測由本機伺服器判定，排行榜只累積問答與預測分數。
+        管理獨立於螢光棒的互動狀態；所有判定由本機伺服器負責，排行榜只累積問答與預測分數，文字雲、Q&A 與抽獎不計分。
       </p>
     </div>
     <StatusPill tone={statusTone} label={statusLabel} />
@@ -609,13 +694,36 @@
               即時結果已隱藏，觀眾端不會收到票數資料；結束投票後公布。
             </p>
           {/if}
+          {#if activity.kind === 'word-cloud'}
+            <p class="activity-meta-line">
+              待審核 {wordPending.length} 個詞語；通過後才會出現在觀眾頁與 OBS 文字雲。
+            </p>
+          {/if}
+          {#if activity.kind === 'qa'}
+            <p class="activity-meta-line">
+              待審核 {qaPending.length} 個問題；通過後才會公開，檢舉只會顯示在主持端。
+            </p>
+          {/if}
+          {#if activity.kind === 'raffle'}
+            <p class="activity-meta-line">
+              每批抽出 {activity.winnerCount ?? 1} 人；符合資格 {raffleEligibleCount} 人，已抽出 {raffleWinners.length} 人。參加以參與者身分登記一次，不辨識同一個人的多個裝置。
+            </p>
+          {/if}
           <dl class="metric-grid">
             <div>
               <dt>參與人數</dt>
               <dd>{snapshot.participantCount}</dd>
             </div>
             <div>
-              <dt>{activity.kind === 'test' ? '測試點擊數' : '已提交'}</dt>
+              <dt>{activity.kind === 'test'
+                ? '測試點擊數'
+                : activity.kind === 'raffle'
+                  ? '抽獎參加人數'
+                  : activity.kind === 'word-cloud'
+                    ? '詞語提交數'
+                    : activity.kind === 'qa'
+                      ? '問題總數'
+                      : '已提交'}</dt>
               <dd>{activity.kind === 'test' ? activity.testCount : activity.submittedCount}</dd>
             </div>
             <div>
@@ -672,6 +780,169 @@
                 {/if}
               </p>
             {/each}
+          </div>
+        {/if}
+
+        {#if activity.kind === 'word-cloud'}
+          <div class="moderation-block">
+            <p class="field-label">
+              已通過詞語（觀眾頁與 OBS 公開內容）
+            </p>
+            {#if wordEntries.length === 0}
+              <p class="empty-text">尚無通過審核的詞語。</p>
+            {:else}
+              <div class="word-chips">
+                {#each wordEntries as entry (entry.text)}
+                  <span class="word-chip">{entry.text} <strong>{entry.count}</strong></span>
+                {/each}
+              </div>
+            {/if}
+            {#each [
+              { label: '待審核', rows: wordPending },
+              { label: '已通過', rows: wordApprovedSubs },
+              { label: '已隱藏', rows: wordHiddenSubs },
+            ] as group (group.label)}
+              {#if group.rows.length > 0}
+                <p class="field-label moderation-group-label">{group.label}（{group.rows.length}）</p>
+                <div class="moderation-scroll">
+                  {#each group.rows as sub (sub.id)}
+                    <div class="moderation-row">
+                      <span class="moderation-text">{sub.text}</span>
+                      <span class="activity-meta-line">
+                        {participantDisplay(sub.nickname, sub.participantId)}
+                        {#if blockedIds.includes(sub.participantId)}
+                          <span class="correct-mark">已封鎖</span>
+                        {/if}
+                      </span>
+                      <span class="mod-actions">
+                        {#if sub.status !== 'approved'}
+                          <button class="btn sm primary" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateWordCloud(sub.id, 'approve')}>通過</button>
+                        {/if}
+                        {#if sub.status !== 'hidden'}
+                          <button class="btn sm" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateWordCloud(sub.id, 'hide')}>隱藏</button>
+                        {/if}
+                        <button class="btn sm danger" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateWordCloud(sub.id, 'remove')}>移除</button>
+                      </span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            {/each}
+            {#if wordSubmissions.length === 0}
+              <p class="empty-text">觀眾尚未提交詞語。</p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if activity.kind === 'qa'}
+          <div class="moderation-block">
+            {#each [
+              { label: '待審核', rows: qaPending },
+              { label: '已公開', rows: qaApproved },
+              { label: '已隱藏', rows: qaHidden },
+            ] as group (group.label)}
+              {#if group.rows.length > 0}
+                <p class="field-label moderation-group-label">{group.label}（{group.rows.length}）</p>
+                <div class="moderation-scroll">
+                  {#each group.rows as question (question.id)}
+                    <div class="moderation-row qa-row">
+                      <span class="moderation-text">
+                        {question.text}
+                        {#if question.pinned}<span class="correct-mark">置頂</span>{/if}
+                        {#if question.answered}<span class="correct-mark">已回答</span>{/if}
+                      </span>
+                      <span class="activity-meta-line">
+                        {participantDisplay(question.nickname, question.participantId ?? '')}
+                        · 讚 {question.likeCount}
+                        {#if (question.reportCount ?? 0) > 0}
+                          · 檢舉 {question.reportCount}（{question.reports.map(r => participantDisplay(undefined, r.participantId)).join('、')}）
+                        {/if}
+                        {#if question.participantId && blockedIds.includes(question.participantId)}
+                          <span class="correct-mark">提問者已封鎖</span>
+                        {/if}
+                      </span>
+                      <span class="mod-actions">
+                        {#if question.status !== 'approved'}
+                          <button class="btn sm primary" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateQa(question.id, 'approve')}>通過</button>
+                        {/if}
+                        {#if question.status !== 'hidden'}
+                          <button class="btn sm" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateQa(question.id, 'hide')}>隱藏</button>
+                        {/if}
+                        <button class="btn sm danger" type="button" disabled={busy || !canOperate} onclick={() => void store.moderateQa(question.id, 'remove')}>移除</button>
+                        <button class="btn sm" type="button" disabled={busy || !canOperate} onclick={() => void store.setQaPinned(question.id, !question.pinned)}>{question.pinned ? '取消置頂' : '置頂'}</button>
+                        <button class="btn sm" type="button" disabled={busy || !canOperate} onclick={() => void store.setQaAnswered(question.id, !question.answered)}>{question.answered ? '取消已回答' : '標記已回答'}</button>
+                        {#if question.participantId}
+                          {#if blockedIds.includes(question.participantId)}
+                            <button class="btn sm" type="button" disabled={busy || !canOperate} onclick={() => void store.setParticipantBlocked(question.participantId ?? '', false)}>解除封鎖提問者</button>
+                          {:else}
+                            <button class="btn sm danger" type="button" disabled={busy || !canOperate} onclick={() => void store.setParticipantBlocked(question.participantId ?? '', true)}>封鎖提問者</button>
+                          {/if}
+                        {/if}
+                      </span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            {/each}
+            {#if qaQuestionsAll.length === 0}
+              <p class="empty-text">觀眾尚未提出問題。</p>
+            {/if}
+            {#if blockedIds.length > 0}
+              <p class="activity-meta-line">
+                本場次已封鎖 {blockedIds.length} 人，只能在主持端解除，不會出現在觀眾頁或 OBS。
+              </p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if activity.kind === 'raffle'}
+          <div class="moderation-block">
+            {#if raffleWinners.length > 0}
+              <p class="field-label moderation-group-label">得獎者（{raffleWinners.length}）</p>
+              <ol class="leaderboard-list">
+                {#each raffleWinners as winner, index (winner.displayName + index)}
+                  <li>
+                    <span class="leaderboard-rank">{index + 1}</span>
+                    <span class="leaderboard-name">{winner.displayName}</span>
+                    {#if winner.participantId}
+                      <span class="mono-id">{winner.participantId.slice(0, 8)}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+            <p class="field-label moderation-group-label">參加者（{raffleEntrants.length}）</p>
+            {#if raffleEntrants.length === 0}
+              <p class="empty-text">尚無觀眾參加抽獎。</p>
+            {:else}
+              <div class="moderation-scroll">
+                {#each raffleEntrants as entrant (entrant.participantId)}
+                  <div class="moderation-row">
+                    <span class="moderation-text">
+                      {participantDisplay(entrant.nickname, entrant.participantId)}
+                      {#if raffleWinnerIdSet.has(entrant.participantId)}
+                        <span class="correct-mark">已抽中</span>
+                      {:else if entrant.excluded}
+                        <span class="correct-mark">已排除</span>
+                      {/if}
+                    </span>
+                    <span class="mono-id">{entrant.participantId}</span>
+                    <span class="mod-actions">
+                      {#if !raffleWinnerIdSet.has(entrant.participantId)}
+                        <button
+                          class="btn sm"
+                          type="button"
+                          disabled={busy || !canOperate}
+                          onclick={() => void store.setRaffleExcluded(entrant.participantId, !entrant.excluded)}
+                        >
+                          {entrant.excluded ? '取消排除' : '排除'}
+                        </button>
+                      {/if}
+                    </span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
           </div>
         {/if}
 
@@ -732,6 +1003,15 @@
                     {activity.kind === 'quiz' ? '鎖定答案' : '鎖定預測'}
                   </button>
                 {/if}
+                {#if activity.kind === 'raffle'}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void store.lockInteractionActivity()}
+                  >
+                    關閉參加
+                  </button>
+                {/if}
                 <button
                   class="btn danger sm" type="button"
                   disabled={busy || !canOperate}
@@ -751,13 +1031,23 @@
                     </select>
                   </label>
                 {/if}
-                <button
-                  class="btn primary sm" type="button"
-                  disabled={busy || !canOperate || (activity.kind === 'prediction' && !revealCorrectId)}
-                  onclick={() => void onReveal()}
-                >
-                  {activity.kind === 'prediction' ? '揭曉並計分' : '揭曉答案'}
-                </button>
+                {#if activity.kind === 'raffle'}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void store.drawRaffle()}
+                  >
+                    執行抽獎
+                  </button>
+                {:else}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate || (activity.kind === 'prediction' && !revealCorrectId)}
+                    onclick={() => void onReveal()}
+                  >
+                    {activity.kind === 'prediction' ? '揭曉並計分' : '揭曉答案'}
+                  </button>
+                {/if}
                 <button
                   class="btn danger sm" type="button"
                   disabled={busy || !canOperate}
@@ -766,6 +1056,15 @@
                   結束活動
                 </button>
               {:else if activity.status === 'revealed'}
+                {#if activity.kind === 'raffle'}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void store.drawRaffle()}
+                  >
+                    再抽一批（不重複得獎者）
+                  </button>
+                {/if}
                 {#if activity.kind === 'quiz' && activity.questionIndex !== undefined && activity.totalQuestions && activity.questionIndex + 1 < activity.totalQuestions}
                   <button
                     class="btn primary sm" type="button"
@@ -835,7 +1134,7 @@
         {/if}
       {:else}
         <p class="empty-text">
-          還沒有活動。選擇下方模組建立問答、投票或預測，開始後觀眾頁會同步顯示正在進行的操作。
+          還沒有活動。選擇下方模組建立問答、投票、預測、文字雲、Q&A 或抽獎，開始後觀眾頁會同步顯示正在進行的操作。
         </p>
       {/if}
 
@@ -854,6 +1153,15 @@
             <button class="btn sm" type="button" onclick={() => { resetBuilderFor('prediction'); builderOpen = true }}>
               預測
             </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('word-cloud'); builderOpen = true }}>
+              文字雲
+            </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('qa'); builderOpen = true }}>
+              Q&A 提問
+            </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('raffle'); builderOpen = true }}>
+              抽獎
+            </button>
             <button class="btn sm" type="button" onclick={() => { resetBuilderFor('test'); builderOpen = true }}>
               連線測試
             </button>
@@ -868,7 +1176,7 @@
               {editingDraft ? '修改題目設定' : '建立活動'}
             </h3>
             <div class="module-tabs" role="tablist" aria-label="活動類型">
-              {#each (['quiz', 'vote', 'prediction', 'test'] as ModuleKind[]) as kind (kind)}
+              {#each (['quiz', 'vote', 'prediction', 'word-cloud', 'qa', 'raffle', 'test'] as ModuleKind[]) as kind (kind)}
                 <button
                   class="module-tab" type="button" role="tab"
                   aria-selected={moduleKind === kind}
@@ -876,7 +1184,7 @@
                   disabled={busy}
                   onclick={() => resetBuilderFor(kind)}
                 >
-                  {kind === 'quiz' ? '問答' : kind === 'vote' ? '投票' : kind === 'prediction' ? '預測' : '測試'}
+                  {kind === 'quiz' ? '問答' : kind === 'vote' ? '投票' : kind === 'prediction' ? '預測' : kind === 'word-cloud' ? '文字雲' : kind === 'qa' ? 'Q&A' : kind === 'raffle' ? '抽獎' : '測試'}
                 </button>
               {/each}
             </div>
@@ -886,7 +1194,7 @@
             <span class="field-label">活動標題</span>
             <input
               class="text-input" type="text" maxlength="80" bind:value={builderTitle}
-              placeholder={moduleKind === 'quiz' ? '例如：期末考' : moduleKind === 'vote' ? '例如：今晚唱哪首' : moduleKind === 'prediction' ? '例如：今晚會唱晴天嗎' : '例如：直播互動連線測試'}
+              placeholder={moduleKind === 'quiz' ? '例如：期末考' : moduleKind === 'vote' ? '例如：今晚唱哪首' : moduleKind === 'prediction' ? '例如：今晚會唱晴天嗎' : moduleKind === 'word-cloud' ? '例如：今晚的心情' : moduleKind === 'qa' ? '例如：提問時間' : moduleKind === 'raffle' ? '例如：本場抽獎' : '例如：直播互動連線測試'}
               disabled={busy}
             />
           </label>
@@ -897,7 +1205,7 @@
               placeholder="最多 240 字" disabled={busy}
             />
           </label>
-          {#if moduleKind !== 'test'}
+          {#if moduleKind === 'quiz' || moduleKind === 'vote' || moduleKind === 'prediction'}
             <label class="check-field">
               <input type="checkbox" bind:checked={builderAllowChange} disabled={busy} />
               <span>允許觀眾修改已提交的作答（鎖定或結束後不可修改）</span>
@@ -1083,6 +1391,40 @@
             </label>
             <p class="form-hint">
               預測不涉及投注或分數下注；答對者每題獲得固定分數，計入排行榜。
+            </p>
+          {:else if moduleKind === 'word-cloud'}
+            <label class="field duration-field">
+              <span class="field-label">活動秒數（0 不限時）</span>
+              <input class="text-input" type="number" min="0" max="3600" bind:value={textDuration} disabled={busy} />
+            </label>
+            <p class="form-hint">
+              觀眾每人最多提交 10 個詞語（40 字內），經主持人逐筆通過後才會出現在觀眾頁、OBS 與文字雲統計中；相同詞語只以大小寫與空白差異判定合併。
+            </p>
+          {:else if moduleKind === 'qa'}
+            <label class="field duration-field">
+              <span class="field-label">活動秒數（0 不限時）</span>
+              <input class="text-input" type="number" min="0" max="3600" bind:value={textDuration} disabled={busy} />
+            </label>
+            <p class="form-hint">
+              問題經主持人通過後才公開（每人最多 5 題、120 字）；公開後可置頂與標記已回答，檢舉只顯示在主持端，違規參與者可被封鎖至本場結束。
+            </p>
+          {:else if moduleKind === 'raffle'}
+            <div class="question-row">
+              <label class="field duration-field">
+                <span class="field-label">每批得獎人數（1 到 25）</span>
+                <input class="text-input" type="number" min="1" max="25" bind:value={raffleWinnerCount} disabled={busy} />
+              </label>
+              <label class="field duration-field">
+                <span class="field-label">參加開放秒數（0 手動關閉）</span>
+                <input class="text-input" type="number" min="0" max="3600" bind:value={raffleDuration} disabled={busy} />
+              </label>
+            </div>
+            <label class="field">
+              <span class="field-label">排除名單（選填，每行一個參與者識別）</span>
+              <textarea class="text-input text-area" rows="3" bind:value={raffleExcludedText} disabled={busy} placeholder="例如：開台前已排除的參與者識別"></textarea>
+            </label>
+            <p class="form-hint">
+              開始活動後開放參加，關閉參加後由伺服器隨機抽出得獎者；再次抽選不會重複抽中同一場次已得獎的人。名單與得獎結果只以本場參與者身分為準，不辨識同一個人的多個裝置。
             </p>
           {/if}
 
@@ -1716,6 +2058,76 @@
     flex-direction: column;
     gap: 4px;
     margin-bottom: 12px;
+  }
+
+  .moderation-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .moderation-group-label {
+    margin-top: 6px;
+  }
+
+  .moderation-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding-inline-end: 2px;
+  }
+
+  .moderation-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .moderation-text {
+    font-size: var(--fs-sm);
+    font-weight: 650;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .mod-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .word-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .word-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    font-size: var(--fs-sm);
+  }
+
+  .mono-id {
+    color: var(--muted);
+    font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
   }
 
   @media (max-width: 900px) {

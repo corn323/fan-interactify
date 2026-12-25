@@ -369,6 +369,8 @@ async fn local_servers_and_ws_flow() {
             selection_mode: Default::default(),
             show_live_results: false,
             duration_secs: 0,
+            winner_count: 0,
+            excluded_participant_ids: Vec::new(),
         })
         .expect("create interaction activity");
     assert_eq!(
@@ -579,6 +581,245 @@ async fn local_servers_and_ws_flow() {
     // After stop returns, both ports must actually be released (server
     // tasks were awaited to completion, not merely aborted-and-forgotten).
     assert_ports_released(&svc, public_port, local_port, "after stop").await;
+    let _ = std::fs::remove_dir_all(&user_data);
+}
+
+/// Phase 3 over the Quick path: word-cloud moderation gating (pending
+/// words invisible to audience + OBS until approved, blocked submits
+/// rejected) and a raffle enter → lock → draw cycle with personal
+/// winner state, all through the real service and WebSockets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phase3_word_cloud_and_raffle_over_quick_ws() {
+    let _guard = serial_guard();
+    let root = repo_root();
+    let user_data = unique_tmpdir("phase3");
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let svc = fi_core::app_service::AppService::new(
+        fi_core::app_service::AppPaths {
+            user_data_dir: user_data.clone(),
+            audience_dir: root.join("audience"),
+            interaction_dir: root.join("interactionPage"),
+            interactive_dir: root.join("interactive"),
+            interactive_page_dir: root.join("interactivePage"),
+            simulator_dir: root.join("tools/simulator"),
+            classic_dir: root.join("audience"),
+            cloudflared_binary: "nonexistent-cloudflared".into(),
+            legacy_db_candidates: vec![],
+            dev_mode: true,
+            public_port: 0,
+            local_port: 0,
+        },
+        tx,
+    );
+    let state = svc.start_service().await;
+    assert_eq!(state.service.status, "running");
+    let public_port = state.service.public_port;
+    let local_port = state.service.local_port;
+    let http = reqwest::Client::new();
+    let dev: serde_json::Value = http
+        .get(format!("http://127.0.0.1:{local_port}/api/dev/session"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = dev["token"].as_str().unwrap().to_string();
+
+    let base_input = |kind: fi_protocol::InteractionActivityKind, title: &str| {
+        fi_protocol::InteractionActivityInput {
+            kind,
+            title: title.into(),
+            prompt: None,
+            options: Vec::new(),
+            allow_change: false,
+            correct_option_id: None,
+            questions: Vec::new(),
+            selection_mode: Default::default(),
+            show_live_results: false,
+            duration_secs: 0,
+            winner_count: 0,
+            excluded_participant_ids: Vec::new(),
+        }
+    };
+
+    // Word cloud: submit while pending, approve from the host side.
+    let created = svc
+        .interaction_create_activity(base_input(
+            fi_protocol::InteractionActivityKind::WordCloud,
+            "文字雲",
+        ))
+        .expect("create word cloud");
+    svc.interaction_start_activity(Some(&created.id))
+        .expect("start word cloud");
+    let (mut obs_ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{local_port}/interaction/live"))
+            .await
+            .expect("obs live ws");
+    let _ = next_interaction_until(&mut obs_ws, |v| v["message"]["type"] == "snapshot").await;
+    let (mut audience_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{public_port}/interaction/ws?t={token}"
+    ))
+    .await
+    .expect("audience interaction ws");
+    let welcome =
+        next_interaction_until(&mut audience_ws, |v| v["message"]["type"] == "welcome").await;
+    let participant_id = welcome["message"]["participantId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    audience_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {"type": "join", "nickname": "整合測試"}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    audience_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": created.id.as_str(),
+                    "requestId": "w-1",
+                    "action": {"kind": "word_cloud_submit", "text": "晴天"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    // Personal snapshot confirms the submission; the public aggregate
+    // must still be empty everywhere (pending moderation).
+    let pending = next_interaction_until(&mut audience_ws, |v| {
+        v["message"]["snapshot"]["viewer"]["textSubmissionCount"] == 1
+    })
+    .await;
+    let pending_activity = &pending["message"]["snapshot"]["primaryActivity"];
+    assert!(
+        pending_activity["wordCloudEntries"].is_null()
+            || pending_activity["wordCloudEntries"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true),
+        "pending word must not appear in audience snapshot: {pending_activity}"
+    );
+    let host_snapshot = svc.interaction_snapshot();
+    let submissions = host_snapshot
+        .primary_activity
+        .as_ref()
+        .unwrap()
+        .word_cloud_submissions
+        .clone();
+    assert_eq!(submissions.len(), 1);
+    assert_eq!(submissions[0].text, "晴天");
+    svc.interaction_moderate_word_cloud(&submissions[0].id, "approve")
+        .expect("approve word");
+    let approved = next_interaction_until(&mut audience_ws, |v| {
+        v["message"]["snapshot"]["primaryActivity"]["wordCloudEntries"][0]["text"] == "晴天"
+    })
+    .await;
+    assert_eq!(
+        approved["message"]["snapshot"]["primaryActivity"]["wordCloudEntries"][0]["count"],
+        1
+    );
+    let obs_snap = next_interaction_until(&mut obs_ws, |v| {
+        v["message"]["snapshot"]["primaryActivity"]["wordCloudEntries"][0]["text"] == "晴天"
+    })
+    .await;
+    assert!(
+        obs_snap["message"]["snapshot"]["primaryActivity"]["wordCloudSubmissions"].is_null()
+            || obs_snap["message"]["snapshot"]["primaryActivity"]["wordCloudSubmissions"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+    );
+    // Blocking this participant rejects the next word submit live.
+    svc.interaction_set_participant_blocked(&participant_id, true)
+        .expect("block participant");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    audience_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": created.id.as_str(),
+                    "requestId": "w-2",
+                    "action": {"kind": "word_cloud_submit", "text": "被封鎖"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = next_interaction_until(&mut audience_ws, |v| {
+        v["message"]["type"] == "rejected" && v["message"]["requestId"] == "w-2"
+    })
+    .await;
+    assert_eq!(rejected["message"]["code"], "participant_blocked");
+    svc.interaction_end_activity().expect("end word cloud");
+
+    // Raffle: enter, close, draw; the sole entrant must win and see it.
+    let mut raffle = base_input(fi_protocol::InteractionActivityKind::Raffle, "抽獎");
+    raffle.winner_count = 1;
+    let raffle_created = svc
+        .interaction_create_activity(raffle)
+        .expect("create raffle");
+    svc.interaction_start_activity(Some(&raffle_created.id))
+        .expect("start raffle");
+    audience_ws
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": raffle_created.id.as_str(),
+                    "requestId": "r-1",
+                    "action": {"kind": "raffle_enter"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let entered = next_interaction_until(&mut audience_ws, |v| {
+        v["message"]["snapshot"]["viewer"]["raffleEntered"] == true
+    })
+    .await;
+    assert_eq!(
+        entered["message"]["snapshot"]["primaryActivity"]["entrantCount"],
+        1
+    );
+    svc.interaction_lock_activity()
+        .expect("close raffle entries");
+    let view = svc.interaction_draw_raffle().expect("draw raffle");
+    assert_eq!(view.winners.len(), 1);
+    let won = next_interaction_until(&mut audience_ws, |v| {
+        v["message"]["snapshot"]["viewer"]["raffleWon"] == true
+    })
+    .await;
+    let winner = &won["message"]["snapshot"]["primaryActivity"]["winners"][0];
+    assert_eq!(winner["displayName"], "整合測試");
+    assert!(
+        winner.get("participantId").is_none(),
+        "audience winners carry no participant id"
+    );
+    let _ = audience_ws.close(None).await;
+    let _ = obs_ws.close(None).await;
+    let stopped = svc.stop_service().await;
+    assert_eq!(stopped.service.status, "stopped");
+    assert_ports_released(&svc, public_port, local_port, "phase3 test cleanup").await;
     let _ = std::fs::remove_dir_all(&user_data);
 }
 

@@ -98,6 +98,52 @@ export async function interactionCorrectPrediction(
   return invoke<InteractionActivityView>('interaction_correct_prediction', { correctOptionId })
 }
 
+export async function interactionModerateWordCloud(
+  submissionId: string,
+  moderation: string,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_moderate_word_cloud', { submissionId, moderation })
+}
+
+export async function interactionModerateQa(
+  questionId: string,
+  moderation: string,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_moderate_qa', { questionId, moderation })
+}
+
+export async function interactionSetQaPinned(
+  questionId: string,
+  pinned: boolean,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_set_qa_pinned', { questionId, pinned })
+}
+
+export async function interactionSetQaAnswered(
+  questionId: string,
+  answered: boolean,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_set_qa_answered', { questionId, answered })
+}
+
+export async function interactionSetParticipantBlocked(
+  participantId: string,
+  blocked: boolean,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_set_participant_blocked', { participantId, blocked })
+}
+
+export async function interactionSetRaffleExcluded(
+  participantId: string,
+  excluded: boolean,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_set_raffle_excluded', { participantId, excluded })
+}
+
+export async function interactionDrawRaffle(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_draw_raffle')
+}
+
 export async function generateShortUrl(force = false): Promise<ShortUrlState> {
   return invoke<ShortUrlState>('generate_short_url', { force })
 }
