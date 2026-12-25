@@ -920,3 +920,306 @@ async fn two_node_interaction_broadcast_reconnect_and_errors() {
     };
     assert_eq!(host_offline["message"]["code"], "host_offline");
 }
+
+// ---------- 2.1.0 phase 2: quiz/vote/prediction transport over two nodes ----------
+//
+// Host is connected to node 18831 ONLY. Audience B is sharded on node
+// 18832. Snapshot broadcast must still reach B (internal snapshot
+// sync), B's choice must still reach the host (internal forwarding),
+// and the host's targeted reply must still reach B (internal targeted
+// forwarding), with host-only fields stripped and epoch fencing intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_node_interaction_phase2_quiz_cross_node_and_epoch_fencing() {
+    let _n2 = spawn_node(
+        18832,
+        "node-phase2-2",
+        "http://127.0.0.1:18831",
+        "http://127.0.0.1:18832",
+    );
+    let _n1 = spawn_node(
+        18831,
+        "node-phase2-1",
+        "http://127.0.0.1:18832",
+        "http://127.0.0.1:18831",
+    );
+    wait_health(18831).await;
+    wait_health(18832).await;
+    let http = reqwest::Client::new();
+
+    // Interactive page carries CSP / nosniff on the relay.
+    let page = http
+        .get("http://127.0.0.1:18832/interactive/")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    let csp = page
+        .headers()
+        .get("content-security-policy")
+        .expect("csp header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.contains("script-src 'self'"), "csp: {csp}");
+    assert_eq!(
+        page.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    // Path traversal outside the interactive dir is refused.
+    let traversal = http
+        .get("http://127.0.0.1:18832/interactive/../Cargo.toml")
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(traversal.status(), reqwest::StatusCode::OK);
+
+    let created = create_session(&http, 18831, "phase2-quiz-1").await;
+    let session_id = created["session"]["id"].as_str().unwrap().to_string();
+    let host_token = created["hostToken"].as_str().unwrap().to_string();
+    let join_token = join_token_of(created["joinUrl"].as_str().unwrap());
+
+    // Host on node 18831 only.
+    let (mut host, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18831/signal?v=1&role=host&session={session_id}&token={host_token}&epoch=1"
+    ))
+    .await
+    .expect("host ws");
+    assert_eq!(next_json(&mut host, 5).await["type"], "welcome");
+
+    // Audience B sharded on node 18832.
+    let conn_b: serde_json::Value = connect(&http, 18832, &session_id, &join_token, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cid_b = conn_b["clientId"].as_str().unwrap().to_string();
+    let cred_b = conn_b["credential"].as_str().unwrap().to_string();
+    let (mut client_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18832/signal?v=1&role=client&session={session_id}&cid={cid_b}&credential={cred_b}"
+    ))
+    .await
+    .expect("client B ws");
+    assert_eq!(next_json(&mut client_b, 5).await["type"], "welcome");
+    assert_eq!(
+        next_json(&mut client_b, 5).await["message"]["type"],
+        "welcome"
+    );
+
+    // A second, unrelated session's audience must stay isolated.
+    let created2 = create_session(&http, 18831, "phase2-other-1").await;
+    let session2_id = created2["session"]["id"].as_str().unwrap().to_string();
+    let join2_token = join_token_of(created2["joinUrl"].as_str().unwrap());
+    let conn_c: serde_json::Value = connect(&http, 18832, &session2_id, &join2_token, None)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cid_c = conn_c["clientId"].as_str().unwrap().to_string();
+    let cred_c = conn_c["credential"].as_str().unwrap().to_string();
+    let (mut client_c, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18832/signal?v=1&role=client&session={session2_id}&cid={cid_c}&credential={cred_c}"
+    ))
+    .await
+    .expect("client C ws");
+    assert_eq!(next_json(&mut client_c, 5).await["type"], "welcome");
+    assert_eq!(
+        next_json(&mut client_c, 5).await["message"]["type"],
+        "welcome"
+    );
+
+    let quiz_snapshot = |rev: u64, tally_a: u64| {
+        serde_json::json!({
+            "type": "interaction-broadcast",
+            "snapshot": {
+                "protocolVersion": 1,
+                "revision": rev,
+                "updatedAt": 2000 + rev,
+                "primaryActivity": {
+                    "id": "quiz-1",
+                    "kind": "quiz",
+                    "status": "open",
+                    "title": "猜歌",
+                    "prompt": "這是哪一首？",
+                    "options": [
+                        {"id": "a", "label": "第一首"},
+                        {"id": "b", "label": "第二首"}
+                    ],
+                    "allowChange": false,
+                    "createdAt": 2000,
+                    "updatedAt": 2000 + rev,
+                    "testCount": 0,
+                    "tallies": [{"optionId": "a", "count": tally_a}],
+                    "submittedCount": tally_a,
+                    "correctOptionId": "a"
+                },
+                "reactions": {"heart": 0, "clap": 0, "fire": 0, "laugh": 0},
+                "goal": {"current": 0, "target": 100},
+                "leaderboard": [],
+                "participantCount": 1
+            }
+        })
+    };
+
+    // Broadcast from the single host link reaches B on the peer node,
+    // with the host-only correct answer stripped by typed forwarding.
+    host.send(Message::Text(quiz_snapshot(1, 0).to_string().into()))
+        .await
+        .unwrap();
+    let got_b = next_json(&mut client_b, 5).await;
+    assert_eq!(got_b["message"]["type"], "snapshot");
+    assert_eq!(got_b["message"]["snapshot"]["revision"], 1);
+    assert_eq!(
+        got_b["message"]["snapshot"]["primaryActivity"]["kind"],
+        "quiz"
+    );
+    assert!(
+        got_b["message"]["snapshot"]["primaryActivity"]
+            .get("correctOptionId")
+            .is_none(),
+        "correct answer must never reach audience: {got_b}"
+    );
+    // Session isolation: C sees nothing from session 1.
+    let isolated = tokio::time::timeout(Duration::from_millis(400), client_c.next()).await;
+    assert!(isolated.is_err(), "snapshot leaked across sessions");
+
+    // B's quiz choice is forwarded across nodes to the host, stamped
+    // with B's credential-bound clientId.
+    client_b
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": "quiz-1",
+                    "requestId": "req-quiz-1",
+                    "action": {"kind": "choice", "optionId": "a"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut forwarded = serde_json::Value::Null;
+    for _ in 0..10 {
+        let frame = next_json(&mut host, 5).await;
+        if frame["type"] == "interaction" {
+            forwarded = frame;
+            break;
+        }
+    }
+    assert_eq!(forwarded["clientId"], cid_b.as_str());
+    assert_eq!(forwarded["message"]["action"]["kind"], "choice");
+    assert_eq!(forwarded["message"]["action"]["optionId"], "a");
+
+    // Structurally invalid choice is rejected at the relay and never
+    // reaches the host.
+    client_b
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "interaction",
+                "message": {
+                    "type": "action",
+                    "activityId": "quiz-1",
+                    "requestId": "req-quiz-bad",
+                    "action": {"kind": "choice", "optionId": "x".repeat(64)}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = next_json(&mut client_b, 5).await;
+    assert_eq!(rejected["message"]["type"], "rejected");
+    assert_eq!(rejected["message"]["code"], "invalid_input");
+    assert_eq!(rejected["message"]["requestId"], "req-quiz-bad");
+
+    // Host targeted reply crosses back to B on the peer node.
+    host.send(Message::Text(
+        serde_json::json!({
+            "type": "interaction",
+            "clientId": cid_b.as_str(),
+            "message": {
+                "type": "rejected",
+                "requestId": "req-quiz-1",
+                "activityId": "quiz-1",
+                "code": "already_submitted",
+                "message": "已作答"
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let targeted = next_json(&mut client_b, 5).await;
+    assert_eq!(targeted["message"]["type"], "rejected");
+    assert_eq!(targeted["message"]["code"], "already_submitted");
+
+    // Invalid snapshot (13 options) must not replace cached state.
+    let mut invalid = quiz_snapshot(2, 5);
+    invalid["snapshot"]["primaryActivity"]["options"] = serde_json::Value::Array(
+        (0..13)
+            .map(|i| serde_json::json!({"id": format!("o{i}"), "label": "x"}))
+            .collect(),
+    );
+    host.send(Message::Text(invalid.to_string().into()))
+        .await
+        .unwrap();
+    let no_frame = tokio::time::timeout(Duration::from_millis(400), client_b.next()).await;
+    assert!(no_frame.is_err(), "invalid snapshot must not broadcast");
+
+    // Epoch advance: a restarted host session counts revisions from
+    // low numbers again and must be accepted on both nodes; the old
+    // host socket is fenced and cannot overwrite the new state.
+    let (mut host2, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18831/signal?v=1&role=host&session={session_id}&token={host_token}&epoch=2"
+    ))
+    .await
+    .expect("host epoch2 ws");
+    assert_eq!(next_json(&mut host2, 5).await["type"], "welcome");
+    host2
+        .send(Message::Text(quiz_snapshot(1, 7).to_string().into()))
+        .await
+        .unwrap();
+    let epoch2 = next_json(&mut client_b, 5).await;
+    assert_eq!(epoch2["message"]["snapshot"]["revision"], 1);
+    // Pre-reveal tallies are stripped by the relay audience filter;
+    // submittedCount is the public progress signal that syncs.
+    assert_eq!(
+        epoch2["message"]["snapshot"]["primaryActivity"]["tallies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        epoch2["message"]["snapshot"]["primaryActivity"]["submittedCount"],
+        7
+    );
+
+    // Old host socket writes are fenced (generation + epoch).
+    let _ = host
+        .send(Message::Text(quiz_snapshot(99, 99).to_string().into()))
+        .await;
+    let fenced = tokio::time::timeout(Duration::from_millis(400), client_b.next()).await;
+    assert!(fenced.is_err(), "stale host must not overwrite new epoch");
+
+    // Reconnecting audience on the peer gets the current epoch's
+    // latest snapshot in its interaction welcome.
+    let _ = client_b.close(None).await;
+    let (mut client_b2, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:18832/signal?v=1&role=client&session={session_id}&cid={cid_b}&credential={cred_b}"
+    ))
+    .await
+    .expect("client B reconnect ws");
+    assert_eq!(next_json(&mut client_b2, 5).await["type"], "welcome");
+    let resumed = next_json(&mut client_b2, 5).await;
+    assert_eq!(resumed["message"]["type"], "welcome");
+    assert_eq!(resumed["message"]["snapshot"]["revision"], 1);
+    assert_eq!(
+        resumed["message"]["snapshot"]["primaryActivity"]["submittedCount"],
+        7
+    );
+}

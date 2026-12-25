@@ -7,11 +7,18 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use fi_protocol::VpsSessionMode;
+use fi_protocol::{
+    InteractionClientMessage, InteractionSnapshot, ServerToClientMessage, ServerToHostMessage,
+    VpsSessionMode, INTERACTION_MESSAGE_MAX_BYTES,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::app::AppState;
+use crate::interaction::{
+    sanitize_snapshot, snapshot_is_newer, validate_client_message, validate_host_message,
+    validate_snapshot,
+};
 use crate::store::{normalize_display, now_ms, Session};
 use crate::tokens;
 
@@ -101,6 +108,131 @@ pub async fn sync_asset(st: &AppState, peer_url: &str, session_id: &str, bytes: 
         }
         Err(e) => tracing::debug!(peer = %peer_url, error = %e, "internal asset sync failed"),
     }
+}
+
+/// Push an accepted interaction snapshot to a peer node so both shards
+/// converge even while the host's own link to that peer is down. The
+/// peer applies the same epoch/revision rules and never re-syncs.
+pub async fn sync_interaction_snapshot(
+    st: &AppState,
+    peer_url: &str,
+    session_id: &str,
+    epoch: u64,
+    snapshot: &InteractionSnapshot,
+) {
+    let body =
+        serde_json::to_vec(&json!({"epoch": epoch, "snapshot": snapshot})).unwrap_or_default();
+    let url = format!(
+        "{}/internal/v1/sessions/{session_id}/interaction-snapshot",
+        peer_url.trim_end_matches('/')
+    );
+    match st
+        .http
+        .post(&url)
+        .headers(sign_headers(st, &body))
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {}
+        Ok(r) => tracing::debug!(
+            peer = %peer_url,
+            status = %r.status(),
+            "internal interaction snapshot sync rejected"
+        ),
+        Err(e) => tracing::debug!(
+            peer = %peer_url,
+            error = %e,
+            "internal interaction snapshot sync failed"
+        ),
+    }
+}
+
+/// Forward one audience interaction message to a peer node holding the
+/// host connection. Returns true only when a peer confirms delivery
+/// into its bounded host queue. Peers never re-forward, so this cannot
+/// loop; the caller reports `host_offline` when every peer declines.
+pub async fn forward_interaction(
+    st: &AppState,
+    session_id: &str,
+    epoch: u64,
+    client_id: &str,
+    message: &InteractionClientMessage,
+) -> bool {
+    let body = serde_json::to_vec(&json!({
+        "epoch": epoch,
+        "clientId": client_id,
+        "message": message,
+    }))
+    .unwrap_or_default();
+    for peer_url in &st.config.peers {
+        let url = format!(
+            "{}/internal/v1/sessions/{session_id}/interaction",
+            peer_url.trim_end_matches('/')
+        );
+        let Ok(resp) = st
+            .http
+            .post(&url)
+            .headers(sign_headers(st, &body))
+            .body(body.clone())
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        if let Ok(v) = resp.json::<Value>().await {
+            if v.get("delivered").and_then(|x| x.as_bool()) == Some(true) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Forward one targeted host -> audience interaction message to a peer
+/// node where that client is sharded. The peer dedupes against direct
+/// delivery and never re-forwards.
+pub async fn forward_interaction_to_client(
+    st: &AppState,
+    session_id: &str,
+    epoch: u64,
+    client_id: &str,
+    message: &fi_protocol::InteractionHostMessage,
+) -> bool {
+    let body = serde_json::to_vec(&json!({
+        "epoch": epoch,
+        "clientId": client_id,
+        "message": message,
+    }))
+    .unwrap_or_default();
+    for peer_url in &st.config.peers {
+        let url = format!(
+            "{}/internal/v1/sessions/{session_id}/interaction-client",
+            peer_url.trim_end_matches('/')
+        );
+        let Ok(resp) = st
+            .http
+            .post(&url)
+            .headers(sign_headers(st, &body))
+            .body(body.clone())
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        if let Ok(v) = resp.json::<Value>().await {
+            if v.get("delivered").and_then(|x| x.as_bool()) == Some(true) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub async fn fetch_asset(st: &AppState, peer_url: &str, session_id: &str) -> Option<Vec<u8>> {
@@ -201,6 +333,7 @@ pub async fn sync_session_handler(
         clients: HashMap::new(),
         latest_motion: HashMap::new(),
         interaction_snapshot: None,
+        recent_targeted_interaction: std::collections::VecDeque::new(),
     };
     {
         let mut map = match st.store.sessions.write() {
@@ -362,6 +495,9 @@ pub async fn sync_epoch_handler(
         .with_session(&id, |s| {
             if epoch > s.epoch {
                 s.epoch = epoch;
+                // New host session: revision counting restarts and the
+                // old activity state must not be served to new clients.
+                s.interaction_snapshot = None;
                 true
             } else {
                 epoch == s.epoch
@@ -369,6 +505,216 @@ pub async fn sync_epoch_handler(
         })
         .unwrap_or(false);
     Json(json!({"ok": true, "accepted": accepted, "epoch": epoch})).into_response()
+}
+
+pub async fn sync_interaction_snapshot_handler(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify(&st, &headers, &body) {
+        return unauthorized();
+    }
+    if body.len() > 64 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"ok": false, "error": {"code": "too_large", "message": "Snapshot too large."}})),
+        )
+            .into_response();
+    }
+    let v: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"ok": false}))).into_response(),
+    };
+    let epoch = v.get("epoch").and_then(|x| x.as_u64()).unwrap_or(0);
+    let Some(mut snapshot) = v
+        .get("snapshot")
+        .cloned()
+        .and_then(|x| serde_json::from_value::<InteractionSnapshot>(x).ok())
+    else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"ok": false}))).into_response();
+    };
+    if !validate_snapshot(&snapshot) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"ok": false}))).into_response();
+    }
+    sanitize_snapshot(&mut snapshot, None);
+    // Epoch fencing: a snapshot from an older host session never lands;
+    // a newer epoch advances this node and clears the old cache first.
+    let applied = st
+        .store
+        .with_session(&id, |s| {
+            if epoch < s.epoch {
+                return false;
+            }
+            if epoch > s.epoch {
+                s.epoch = epoch;
+                s.interaction_snapshot = None;
+            }
+            if snapshot_is_newer(s.interaction_snapshot.as_ref(), &snapshot) {
+                s.interaction_snapshot = Some(snapshot.clone());
+                s.touch();
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if applied {
+        let frame = serde_json::to_string(&ServerToClientMessage::Interaction {
+            message: fi_protocol::InteractionHostMessage::Snapshot { snapshot },
+        })
+        .unwrap_or_default();
+        crate::app::send_to_session_clients(&st, &id, &frame);
+    }
+    Json(json!({"ok": true, "applied": applied})).into_response()
+}
+
+pub async fn forward_interaction_handler(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify(&st, &headers, &body) {
+        return unauthorized();
+    }
+    if body.len() > INTERACTION_MESSAGE_MAX_BYTES + 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    }
+    let v: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "delivered": false})),
+            )
+                .into_response()
+        }
+    };
+    let epoch = v.get("epoch").and_then(|x| x.as_u64()).unwrap_or(0);
+    let client_id = v
+        .get("clientId")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let Some(message) = v
+        .get("message")
+        .cloned()
+        .and_then(|x| serde_json::from_value::<InteractionClientMessage>(x).ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    };
+    if client_id.is_empty()
+        || client_id.chars().count() > fi_protocol::INTERACTION_ACTIVITY_ID_MAX_CHARS
+        || !validate_client_message(&message)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    }
+    // Only the current epoch may write to the host; a forwarded message
+    // from a previous host session is dropped, never re-forwarded.
+    let delivered = st
+        .store
+        .with_session(&id, |s| {
+            if s.epoch != epoch {
+                return false;
+            }
+            match &s.host_tx {
+                Some(host_tx) => {
+                    let frame = serde_json::to_string(&ServerToHostMessage::Interaction {
+                        client_id: client_id.clone(),
+                        message: message.clone(),
+                    })
+                    .unwrap_or_default();
+                    host_tx.try_send(frame).is_ok()
+                }
+                None => false,
+            }
+        })
+        .unwrap_or(false);
+    Json(json!({"ok": true, "delivered": delivered})).into_response()
+}
+
+pub async fn forward_interaction_to_client_handler(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify(&st, &headers, &body) {
+        return unauthorized();
+    }
+    if body.len() > 64 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    }
+    let v: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "delivered": false})),
+            )
+                .into_response()
+        }
+    };
+    let epoch = v.get("epoch").and_then(|x| x.as_u64()).unwrap_or(0);
+    let client_id = v
+        .get("clientId")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let Some(mut message) = v
+        .get("message")
+        .cloned()
+        .and_then(|x| serde_json::from_value::<fi_protocol::InteractionHostMessage>(x).ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    };
+    if client_id.is_empty() || !validate_host_message(&message, &client_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "delivered": false})),
+        )
+            .into_response();
+    }
+    let epoch_ok = st
+        .store
+        .with_session(&id, |s| s.epoch == epoch)
+        .unwrap_or(false);
+    if !epoch_ok {
+        return Json(json!({"ok": true, "delivered": false})).into_response();
+    }
+    match &mut message {
+        fi_protocol::InteractionHostMessage::Welcome { snapshot, .. }
+        | fi_protocol::InteractionHostMessage::Snapshot { snapshot } => {
+            sanitize_snapshot(snapshot, Some(&client_id));
+        }
+        fi_protocol::InteractionHostMessage::Rejected { .. } => {}
+    }
+    let frame =
+        serde_json::to_string(&ServerToClientMessage::Interaction { message }).unwrap_or_default();
+    let delivered = crate::ws::deliver_targeted_interaction(&st, &id, &client_id, &frame);
+    Json(json!({"ok": true, "delivered": delivered})).into_response()
 }
 
 pub async fn health_handler(State(st): State<AppState>) -> Response {

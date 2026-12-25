@@ -15,7 +15,17 @@ pub struct RelayConfig {
     pub session_ttl_ms: u64,
     pub session_idle_ms: u64,
     pub max_sessions: usize,
+    /// Relay-mode per-session audience ceiling. 0 = no fixed product
+    /// cap: admission is bounded by max_connections, per-IP limits and
+    /// the resource guard below instead.
     pub max_clients_per_session: usize,
+    /// Resource-based admission guard: reject NEW audience credentials
+    /// when host MemAvailable falls below this many MiB (0 disables).
+    /// Existing connections are never dropped by this guard.
+    pub min_available_memory_mb: u64,
+    /// Reject new credentials when 1-minute load average exceeds this
+    /// multiple of CPU count (x100; 0 disables). 400 = 4.0x cores.
+    pub max_load_per_core_x100: u64,
     pub max_p2p_clients_per_session: usize,
     pub max_connections: usize,
     pub max_connections_per_ip: usize,
@@ -158,8 +168,10 @@ impl RelayConfig {
                 7 * 24 * 60 * 60 * 1000,
             ),
             max_sessions: num("RELAY_MAX_SESSIONS", 30, 1, 1_000) as usize,
-            max_clients_per_session: num("RELAY_MAX_CLIENTS_PER_SESSION", 1_000, 1, 10_000)
+            max_clients_per_session: num("RELAY_MAX_CLIENTS_PER_SESSION", 1_000, 0, 100_000)
                 as usize,
+            min_available_memory_mb: num("RELAY_MIN_AVAILABLE_MEMORY_MB", 1_024, 0, 65_536),
+            max_load_per_core_x100: num("RELAY_MAX_LOAD_PER_CORE_X100", 400, 0, 10_000),
             max_p2p_clients_per_session: num("RELAY_MAX_P2P_CLIENTS_PER_SESSION", 500, 1, 5_000)
                 as usize,
             max_connections: num("RELAY_MAX_CONNECTIONS", 5_000, 1, 100_000) as usize,
