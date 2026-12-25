@@ -7,7 +7,7 @@
 - 與螢光棒完全隔離：不使用 `AudienceEvent`、不塞入 `LiveState`、不改 `audience/` 與原 `interactionPage/`（螢光棒 OBS 頁）的行為。
 - 不新增付費／外部服務（無外部 AI、第三方資料庫、Redis、TURN、音樂串流或音樂 API）；沿用既有 Quick Tunnel 與 VPS Relay（單／雙節點）。觀眾答案不寫入 SQLite（本輪亦不新增任何持久化）。
 - 新增資料一律 additive；`PROTOCOL_VERSION = 1` 不變，互動另有 `INTERACTION_PROTOCOL_VERSION = 1`。協定唯一權威為 `crates/fi-protocol/src/lib.rs`，不得使用只有本地端理解的臨時 JSON 欄位。
-- `crates/fi-relay/` 本輪未修改；第二階段協定同步需由 VPS Agent 依 `interaction-protocol.md` 的同步清單完成（尤其新 status 值在舊 Relay 上會使快照解析失敗，必須先同步再部署）。
+- `crates/fi-relay/` 已由 VPS Agent 依 `interaction-protocol.md` 同步第二階段協定並補齊雙節點 snapshot 同步、跨節點轉送與 epoch fencing（尤其新 status 值在舊 Relay 上會使快照解析失敗，部署時必須先更新 Relay）。
 
 ## 元件
 
@@ -18,7 +18,7 @@
 | `crates/fi-core/src/servers.rs` | `/interaction/ws`（Quick，身分續連 `pid`、個人版幀、重複請求定向重送）、`/interactive*`、`/interactivePage*`、本機 `/interaction/live`（觀眾版）、`SECURITY_CSP` |
 | `crates/fi-core/src/app_service.rs` | `AppRuntimeState.interaction_join_url`、Tauri IPC 背後的活動操作（含 lock／reveal／next／correct 與 targeted 個人快照推送）、transport pump（只廣播觀眾版）、session reset、互動期限 tick 任務 |
 | `crates/fi-transport/src/lib.rs` | `HostEvent::Interaction`、觀眾版 snapshot 快取與廣播、targeted 訊息、VPS 互動加入 URL |
-| `crates/fi-relay/src/{ws,store,app,config,internal}.rs` | `/interactive` 靜態頁、互動訊息轉送、每節點 revision 快取、獨立限流、host offline 回應（本輪未改，待 VPS 同步） |
+| `crates/fi-relay/src/{ws,store,app,config,internal,interaction}.rs` | `/interactive` 靜態頁（CSP）、互動訊息驗證與觀眾版過濾、revision 快取、internal 雙節點 snapshot 同步與跨節點轉送、epoch/generation fencing、獨立限流、host offline 回應 |
 | `desktop/src-tauri/src/lib.rs` | `build_paths` 目錄、interaction commands（含 reveal／lock／next／correct）、`event:interaction` pump |
 | `desktop/src/lib/{types,bridge,store.svelte}.ts` | 前端互動型別、IPC、state/actions、snapshot revision 單調守衛 |
 | `desktop/src/pages/Interaction.svelte` | 「直播互動」分頁：加入連結、模組入口與建立精靈（問答題型編輯器／投票／預測）、活動狀態機操作（開始／鎖定／揭曉／下一題／修正預測／結束）、即時反應、共同目標、排行榜、OBS 圖層連結 |

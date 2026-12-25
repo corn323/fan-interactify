@@ -145,6 +145,7 @@ RELAY_PUBLIC_URL=https://relay.corn323.com
 # 第二節點：RELAY_PUBLIC_URL=https://relay2.corn323.com
 RELAY_PEERS=https://relay2.corn323.com
 RELAY_AUDIENCE_DIR=/opt/fan-interactify/audience
+RELAY_INTERACTIVE_DIR=/opt/fan-interactify/interactive
 RELAY_TRUST_PROXY=true
 RELAY_BUILD_COMMIT=<部署的 Git commit SHA>
 # 雙節點必填以下兩項，兩節點必須完全一致（高熵隨機字串，只存於此檔）：
@@ -162,7 +163,8 @@ RELAY_CREDENTIAL_SECRET=
 | `RELAY_NODE_ID` | `node-1` | 節點識別（雙節點須互不相同） |
 | `RELAY_PUBLIC_URL` | （未設定） | 產生分享網址的公開來源，必須是對外 HTTPS 網址 |
 | `RELAY_PEERS` | （空） | 對端節點 URL（逗號分隔）。其來源會自動加入 WebSocket Origin 允許清單，使觀眾頁面跨節點故障轉移能連回本節點 |
-| `RELAY_AUDIENCE_DIR` | `audience` | 觀眾頁面靜態目錄 |
+| `RELAY_AUDIENCE_DIR` | `audience` | 螢光棒觀眾頁面靜態目錄 |
+| `RELAY_INTERACTIVE_DIR` | `interactive` | 直播互動觀眾頁（`/interactive/`）靜態目錄；部署時須與 binary 同步更新，否則新版頁面功能缺失 |
 | `RELAY_TRUST_PROXY` | `false` | 經 Caddy 反向代理時必須為 `true`（只信任 loopback 代理附加的 `X-Forwarded-For` 最右側位址；最右側不合法時退回 peer 本身，不向左找可解析值）；直接連線時不可開啟 |
 | `RELAY_ALLOWED_ORIGINS` | （空） | 額外允許之 Origin（逗號分隔），追加於公開 URL 與 peer 來源之外 |
 | `RELAY_HOST_KEY` | （空） | 選用。設定後建立 Session 必須帶 `x-relay-host-key`；公開服務勿設定 |
@@ -175,7 +177,9 @@ RELAY_CREDENTIAL_SECRET=
 | 變數 | 預設 |
 |---|---|
 | `RELAY_MAX_SESSIONS` | 30 |
-| `RELAY_MAX_CLIENTS_PER_SESSION` | 1000 |
+| `RELAY_MAX_CLIENTS_PER_SESSION` | 1000（0 = 無固定每場上限，改由總連線／per-IP 上限與下方資源 guard 把關） |
+| `RELAY_MIN_AVAILABLE_MEMORY_MB` | 1024（新觀眾 credential 核發時主機 MemAvailable 低於此值即回 capacity 錯誤讓觀眾改連 peer；0 = 停用；不影響既有連線） |
+| `RELAY_MAX_LOAD_PER_CORE_X100` | 400（1 分鐘 load average 超過 4.0×CPU 數時同上拒絕新 credential；0 = 停用） |
 | `RELAY_MAX_P2P_CLIENTS_PER_SESSION` | 500 |
 | `RELAY_MAX_CONNECTIONS` | 5000 |
 | `RELAY_MAX_CONNECTIONS_PER_IP` | 1500 |

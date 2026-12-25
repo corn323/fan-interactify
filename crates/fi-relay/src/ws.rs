@@ -23,7 +23,8 @@ use tokio::sync::mpsc;
 
 use crate::app::{client_ip, origin_allowed, public_base, AppState};
 use crate::interaction::{
-    snapshot_is_newer, validate_client_message, validate_host_message, validate_snapshot,
+    sanitize_snapshot, snapshot_is_newer, validate_client_message, validate_host_message,
+    validate_snapshot,
 };
 use crate::store::{normalize_display, now_ms, public_display, ClientConn, Store};
 use crate::tokens;
@@ -707,7 +708,7 @@ async fn handle_host_text(
             if text.len() > INTERACTION_HOST_BROADCAST_MAX_BYTES {
                 return true;
             }
-            let Some(snapshot) = v
+            let Some(mut snapshot) = v
                 .get("snapshot")
                 .cloned()
                 .and_then(|x| serde_json::from_value::<InteractionSnapshot>(x).ok())
@@ -720,6 +721,10 @@ async fn handle_host_text(
             if !validate_snapshot(&snapshot) {
                 return true;
             }
+            // Defense in depth: broadcast/cache/peer-sync only ever
+            // carry the audience view (no viewer, no host-only quiz
+            // configuration, no unrevealed answers or hidden tallies).
+            sanitize_snapshot(&mut snapshot, None);
             let accepted = st
                 .store
                 .with_session(session_id, |s| {
@@ -774,7 +779,7 @@ async fn handle_host_text(
             else {
                 return true;
             };
-            let Some(message) = v
+            let Some(mut message) = v
                 .get("message")
                 .cloned()
                 .and_then(|x| serde_json::from_value::<InteractionHostMessage>(x).ok())
@@ -783,6 +788,13 @@ async fn handle_host_text(
             };
             if !validate_host_message(&message, &cid) {
                 return true;
+            }
+            match &mut message {
+                InteractionHostMessage::Welcome { snapshot, .. }
+                | InteractionHostMessage::Snapshot { snapshot } => {
+                    sanitize_snapshot(snapshot, Some(&cid));
+                }
+                InteractionHostMessage::Rejected { .. } => {}
             }
             // A targeted snapshot older than the cached broadcast state
             // is stale and must not rewind that client's view. Equal

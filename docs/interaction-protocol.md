@@ -2,18 +2,48 @@
 
 權威形狀定義於 `crates/fi-protocol/src/lib.rs`；桌面前端型別在 `desktop/src/lib/types.ts`。本協定與螢光棒 v1 事件平行、共用 WebSocket 連線但**使用獨立封裝與限流**，不嵌套於 `AudienceEvent`、`DisplayPayload` 或 `LiveState`。`PROTOCOL_VERSION = 1` 不變；互動版本另有 `INTERACTION_PROTOCOL_VERSION = 1`。第二階段全部為 additive 欄位／新 action kind／新 status 值；沒有新增錯誤碼。
 
-## VPS Agent 同步清單（本輪交付）
+## VPS Relay 同步（第二階段已完成）
 
-- `crates/fi-protocol/src/lib.rs`（含 `unicode-normalization` 相依，見其 `Cargo.toml` 與 `Cargo.lock`）
-- 本文件（`docs/interaction-protocol.md`）
-- `docs/interaction-architecture.md` 第二階段章節
+Relay 已同步本階段 `fi-protocol`（含 `locked`/`revealed` status、
+`multi_choice` action 與新 snapshot 欄位），並在既有封裝上補齊：
 
-Relay 注意事項：
-
-1. Relay 以 `fi-protocol` 型別解析 `interaction-broadcast` 與 Host→Client targeted `InteractionHostMessage`。舊版 Relay 遇到新 status（`locked`/`revealed`）或新欄位時，serde 會忽略未知欄位，但**未知 enum 值會使整份 snapshot 解析失敗而被丟棄**（`ws.rs` 的 broadcast 分支）。因此 VPS 必須先同步 `fi-protocol` 並重新部署 Relay，主持端第二階段活動才會經 Relay 正常廣播；舊 Relay + 新主持端期間，`test`/`draft`/`open`/`ended` 活動不受影響，只有進入 `locked`/`revealed` 的快照會被舊 Relay 丟棄。
-2. 廣播快照現在一律是「觀眾版」：`viewer` 永遠缺席、`questions` 永遠清空，隱藏票數與未揭曉答案不會出現在廣播或 Relay 快取中（見「Snapshot 形狀」）。Relay 的 revision 單調快取邏輯不需改動即可沿用。
-3. 個人狀態走既有 targeted 通道（`HostToServerMessage::Interaction { clientId, message }` → `InteractionHostMessage::Snapshot`），不新增封裝型別，Relay 的 targeted 轉送邏輯不需改動。
-4. `ServerToClientMessage::Interaction` 最大變體變大（clippy `large_enum_variant` 警告）。如需 Box 化必須 Relay 與主持端同步修改，本階段未做。
+1. **部署順序不變**：舊版 Relay 遇到新 status（`locked`/`revealed`）
+   時未知 enum 值會使整份 snapshot 解析失敗而被丟棄。因此必須先部署
+   同步後的 Relay，主持端第二階段活動才能經 Relay 正常廣播；舊 Relay
+   期間 `draft`/`open`/`ended` 活動不受影響。
+2. **觀眾版防線（defense in depth）**：Relay 在快取、廣播、節點同步與
+   targeted 交付前重套觀眾版過濾（`crates/fi-relay/src/interaction.rs`
+   的 `sanitize_snapshot`）：`questions` 永遠清空、廣播永遠不帶
+   `viewer`、未揭曉的問答／預測答案與 tallies、隱藏中的投票 tallies
+   與 `submittedCount` 一律剔除。即使主持端誤送完整版，Relay 也不會
+   把未公開資料送給觀眾或寫入快取。結構不合法的 snapshot（選項／
+   tallies／leaderboard／文字長度超界、協定版本不符）直接丟棄，
+   不覆蓋既有有效快取。
+3. **雙節點同步（internal，HMAC 簽章）**：主持人只連上單一節點時，
+   該節點接受的 broadcast 會以
+   `POST /internal/v1/sessions/{id}/interaction-snapshot`（body
+   `{epoch, snapshot}`）同步給 peer；peer 以相同 epoch／revision
+   規則接受後廣播給本節點觀眾，不再轉同步（無迴圈）。觀眾所在節點
+   無主持人連線（或其有界佇列已滿）時，互動訊息以
+   `POST /internal/v1/sessions/{id}/interaction`（body
+   `{epoch, clientId, message}`）轉送一次給持有主持人連線的 peer；
+   主持人 targeted 回覆在本節點找不到該 client 時以
+   `POST /internal/v1/sessions/{id}/interaction-client` 轉送一次，
+   接收節點以 10 秒內相同幀去重，避免主持人雙連時重複交付。
+   三條 internal 路由都驗證 HMAC、epoch 與訊息結構；舊 epoch 的
+   snapshot／訊息一律拒絕。
+4. **Epoch／generation fencing**：session epoch 前進時 Relay 清除
+   互動快取（新主持場次 revision 從 0 重數不會被舊 revision 鎖死，
+   新觀眾也不會拿到上一場狀態）；被取代的舊主持 socket 與舊觀眾
+   socket 的寫入直接關閉，不覆蓋現任狀態。
+5. **限流與大小**：觀眾互動幀 ≤4096 bytes、每 client 5 秒 12 則
+   soft `rate_limited`（>48 則關線），與螢光棒預算獨立；結構不合法
+   的 action 回 `invalid_input` 且不轉送主持人。主持人 broadcast／
+   targeted 幀 ≤64 KiB（非互動主持幀維持 16 KiB），經結構驗證與
+   觀眾版過濾後才以有界 channel 扇出。
+6. `ServerToClientMessage::Interaction` 最大變體變大（clippy
+   `large_enum_variant` 警告）。如需 Box 化必須 Relay 與主持端同步
+   修改，本階段未做。
 
 ## 封裝
 

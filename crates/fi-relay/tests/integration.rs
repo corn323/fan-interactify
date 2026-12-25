@@ -1049,6 +1049,7 @@ async fn two_node_interaction_phase2_quiz_cross_node_and_epoch_fencing() {
                     "updatedAt": 2000 + rev,
                     "testCount": 0,
                     "tallies": [{"optionId": "a", "count": tally_a}],
+                    "submittedCount": tally_a,
                     "correctOptionId": "a"
                 },
                 "reactions": {"heart": 0, "clap": 0, "fire": 0, "laugh": 0},
@@ -1184,8 +1185,17 @@ async fn two_node_interaction_phase2_quiz_cross_node_and_epoch_fencing() {
         .unwrap();
     let epoch2 = next_json(&mut client_b, 5).await;
     assert_eq!(epoch2["message"]["snapshot"]["revision"], 1);
+    // Pre-reveal tallies are stripped by the relay audience filter;
+    // submittedCount is the public progress signal that syncs.
     assert_eq!(
-        epoch2["message"]["snapshot"]["primaryActivity"]["tallies"][0]["count"],
+        epoch2["message"]["snapshot"]["primaryActivity"]["tallies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        epoch2["message"]["snapshot"]["primaryActivity"]["submittedCount"],
         7
     );
 
@@ -1209,7 +1219,7 @@ async fn two_node_interaction_phase2_quiz_cross_node_and_epoch_fencing() {
     assert_eq!(resumed["message"]["type"], "welcome");
     assert_eq!(resumed["message"]["snapshot"]["revision"], 1);
     assert_eq!(
-        resumed["message"]["snapshot"]["primaryActivity"]["tallies"][0]["count"],
+        resumed["message"]["snapshot"]["primaryActivity"]["submittedCount"],
         7
     );
 }

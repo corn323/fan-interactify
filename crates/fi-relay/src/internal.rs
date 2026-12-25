@@ -16,7 +16,8 @@ use std::collections::HashMap;
 
 use crate::app::AppState;
 use crate::interaction::{
-    snapshot_is_newer, validate_client_message, validate_host_message, validate_snapshot,
+    sanitize_snapshot, snapshot_is_newer, validate_client_message, validate_host_message,
+    validate_snapshot,
 };
 use crate::store::{normalize_display, now_ms, Session};
 use crate::tokens;
@@ -527,7 +528,7 @@ pub async fn sync_interaction_snapshot_handler(
         Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"ok": false}))).into_response(),
     };
     let epoch = v.get("epoch").and_then(|x| x.as_u64()).unwrap_or(0);
-    let Some(snapshot) = v
+    let Some(mut snapshot) = v
         .get("snapshot")
         .cloned()
         .and_then(|x| serde_json::from_value::<InteractionSnapshot>(x).ok())
@@ -537,6 +538,7 @@ pub async fn sync_interaction_snapshot_handler(
     if !validate_snapshot(&snapshot) {
         return (StatusCode::BAD_REQUEST, Json(json!({"ok": false}))).into_response();
     }
+    sanitize_snapshot(&mut snapshot, None);
     // Epoch fencing: a snapshot from an older host session never lands;
     // a newer epoch advances this node and clears the old cache first.
     let applied = st
@@ -677,7 +679,7 @@ pub async fn forward_interaction_to_client_handler(
         .and_then(|x| x.as_str())
         .unwrap_or("")
         .to_string();
-    let Some(message) = v
+    let Some(mut message) = v
         .get("message")
         .cloned()
         .and_then(|x| serde_json::from_value::<fi_protocol::InteractionHostMessage>(x).ok())
@@ -701,6 +703,13 @@ pub async fn forward_interaction_to_client_handler(
         .unwrap_or(false);
     if !epoch_ok {
         return Json(json!({"ok": true, "delivered": false})).into_response();
+    }
+    match &mut message {
+        fi_protocol::InteractionHostMessage::Welcome { snapshot, .. }
+        | fi_protocol::InteractionHostMessage::Snapshot { snapshot } => {
+            sanitize_snapshot(snapshot, Some(&client_id));
+        }
+        fi_protocol::InteractionHostMessage::Rejected { .. } => {}
     }
     let frame =
         serde_json::to_string(&ServerToClientMessage::Interaction { message }).unwrap_or_default();
