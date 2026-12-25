@@ -795,7 +795,7 @@ async fn handle_client_upgrade(
     let mode_ok = st
         .store
         .with_session(&session_id, |s| (s.mode, s.clients.len()))
-        .map(|(mode, local)| local < st.session_limit(mode));
+        .map(|(mode, local)| { let limit = st.session_limit(mode); limit == 0 || local < limit });
     if mode_ok != Some(true) {
         return (StatusCode::TOO_MANY_REQUESTS, "Session is full").into_response();
     }
@@ -844,7 +844,8 @@ async fn run_client_socket(
         // this the session could overshoot its client limit.
         // Reconnects of an already-joined client_id replace in place.
         let already = s.clients.contains_key(&client_id);
-        if !already && s.clients.len() >= st.session_limit(s.mode) {
+        let limit = st.session_limit(s.mode);
+        if !already && limit != 0 && s.clients.len() >= limit {
             return;
         }
         let joined = s
