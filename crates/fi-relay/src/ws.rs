@@ -22,6 +22,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::app::{client_ip, origin_allowed, public_base, AppState};
+use crate::interaction::{
+    snapshot_is_newer, validate_client_message, validate_host_message, validate_snapshot,
+};
 use crate::store::{normalize_display, now_ms, public_display, ClientConn, Store};
 use crate::tokens;
 
@@ -44,15 +47,18 @@ fn interaction_request_meta(v: &serde_json::Value) -> (String, Option<String>) {
     if message.get("type").and_then(|x| x.as_str()) != Some("action") {
         return (String::new(), None);
     }
-    let request_id = message
+    let request_id: String = message
         .get("requestId")
         .and_then(|x| x.as_str())
         .unwrap_or("")
-        .to_string();
-    let activity_id = message
-        .get("activityId")
-        .and_then(|x| x.as_str())
-        .map(str::to_string);
+        .chars()
+        .take(fi_protocol::INTERACTION_REQUEST_ID_MAX_CHARS)
+        .collect();
+    let activity_id = message.get("activityId").and_then(|x| x.as_str()).map(|a| {
+        a.chars()
+            .take(fi_protocol::INTERACTION_ACTIVITY_ID_MAX_CHARS)
+            .collect()
+    });
     (request_id, activity_id)
 }
 
@@ -409,9 +415,12 @@ pub async fn signal_upgrade(
                 .into_response();
         }
     };
-    let upgrade = ws
-        .max_message_size(SIGNAL_MESSAGE_MAX_BYTES)
-        .max_frame_size(SIGNAL_MESSAGE_MAX_BYTES);
+    let frame_cap = if role == "host" {
+        INTERACTION_HOST_BROADCAST_MAX_BYTES
+    } else {
+        SIGNAL_MESSAGE_MAX_BYTES
+    };
+    let upgrade = ws.max_message_size(frame_cap).max_frame_size(frame_cap);
     if role == "host" {
         handle_host_upgrade(st.clone(), session_id, q, upgrade, headers, lease).await
     } else {
@@ -455,7 +464,10 @@ async fn handle_host_upgrade(
             return (StatusCode::CONFLICT, "Stale epoch").into_response();
         }
         if ep > stored_epoch {
-            let _ = st.store.with_session(&session_id, |s| s.epoch = ep);
+            let _ = st.store.with_session(&session_id, |s| {
+                s.epoch = ep;
+                s.interaction_snapshot = None;
+            });
             stored_epoch = ep;
         }
     }
@@ -471,7 +483,7 @@ async fn handle_host_upgrade(
         let st = base_for_task;
         let lease = lease;
         async move {
-            run_host_socket(st, socket, session_id, lease).await;
+            run_host_socket(st, socket, session_id, stored_epoch, lease).await;
         }
     })
 }
@@ -480,6 +492,7 @@ async fn run_host_socket(
     st: AppState,
     mut socket: WebSocket,
     session_id: String,
+    host_epoch: u64,
     mut lease: ConnectionLease,
 ) {
     let (tx, mut rx) = mpsc::channel::<String>(HOST_CHANNEL_CAP);
@@ -546,8 +559,8 @@ async fn run_host_socket(
                 last_inbound = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(WsMessage::Text(text))) => {
-                        if text.len() > SIGNAL_MESSAGE_MAX_BYTES { break; }
-                        if !handle_host_text(&st, &session_id, &tx, &text).await { break; }
+                        if text.len() > INTERACTION_HOST_BROADCAST_MAX_BYTES { break; }
+                        if !handle_host_text(&st, &session_id, gen, host_epoch, &text).await { break; }
                     }
                     Some(Ok(WsMessage::Ping(p))) => { let _ = socket.send(WsMessage::Pong(p)).await; }
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
@@ -589,10 +602,20 @@ fn broadcast_to_clients(st: &AppState, session_id: &str, frame: &str) {
 async fn handle_host_text(
     st: &AppState,
     session_id: &str,
-    _tx: &mpsc::Sender<String>,
+    generation: u64,
+    host_epoch: u64,
     text: &str,
 ) -> bool {
-    if !st.store.contains(session_id) {
+    // Generation + epoch fencing: a replaced host socket (or one from
+    // before an epoch advance) must not write display/interaction state
+    // over the current host's. Closing it also recycles its lease.
+    let current = st
+        .store
+        .with_session(session_id, |s| {
+            s.host_generation == generation && s.epoch == host_epoch
+        })
+        .unwrap_or(false);
+    if !current {
         return false;
     }
     let gen_key = format!("{session_id}:host");
@@ -604,6 +627,10 @@ async fn handle_host_text(
         Err(_) => return true,
     };
     let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    if ty != "interaction-broadcast" && ty != "interaction" && text.len() > SIGNAL_MESSAGE_MAX_BYTES
+    {
+        return true;
+    }
     match ty {
         "signal" => {
             let Some(cid) = v
@@ -687,16 +714,22 @@ async fn handle_host_text(
             else {
                 return true;
             };
-            if snapshot.protocol_version != INTERACTION_PROTOCOL_VERSION {
+            // Structural bounds (options/tallies/leaderboard/text) plus
+            // protocol version. Invalid snapshots never replace the
+            // cached valid state and are never fanned out.
+            if !validate_snapshot(&snapshot) {
                 return true;
             }
             let accepted = st
                 .store
                 .with_session(session_id, |s| {
-                    let accept = match &s.interaction_snapshot {
-                        None => true,
-                        Some(current) => snapshot.revision > current.revision,
-                    };
+                    // Re-check fencing inside the lock: an epoch advance
+                    // or host replacement between the entry check and
+                    // here must not let this frame land in new state.
+                    if s.host_generation != generation || s.epoch != host_epoch {
+                        return false;
+                    }
+                    let accept = snapshot_is_newer(s.interaction_snapshot.as_ref(), &snapshot);
                     if accept {
                         s.interaction_snapshot = Some(snapshot.clone());
                         s.touch();
@@ -705,11 +738,35 @@ async fn handle_host_text(
                 })
                 .unwrap_or(false);
             if accepted {
-                let frame = interaction_frame(InteractionHostMessage::Snapshot { snapshot });
+                let frame = interaction_frame(InteractionHostMessage::Snapshot {
+                    snapshot: snapshot.clone(),
+                });
                 broadcast_to_clients(st, session_id, &frame);
+                // Converge peer nodes even when the host's link to a
+                // peer is down: the peer caches + broadcasts under the
+                // same revision/epoch rules (no re-sync loop).
+                if !st.config.peers.is_empty() && !st.config.internal_secret.is_empty() {
+                    let st = st.clone();
+                    let session_id = session_id.to_string();
+                    tokio::spawn(async move {
+                        for peer in st.config.peers.clone() {
+                            crate::internal::sync_interaction_snapshot(
+                                &st,
+                                &peer,
+                                &session_id,
+                                host_epoch,
+                                &snapshot,
+                            )
+                            .await;
+                        }
+                    });
+                }
             }
         }
         "interaction" => {
+            if text.len() > INTERACTION_HOST_BROADCAST_MAX_BYTES {
+                return true;
+            }
             let Some(cid) = v
                 .get("clientId")
                 .and_then(|x| x.as_str())
@@ -724,8 +781,48 @@ async fn handle_host_text(
             else {
                 return true;
             };
-            let frame = interaction_frame(message);
-            send_to_client(st, session_id, &cid, &frame);
+            if !validate_host_message(&message, &cid) {
+                return true;
+            }
+            // A targeted snapshot older than the cached broadcast state
+            // is stale and must not rewind that client's view. Equal
+            // revision is allowed (personalized view of current state);
+            // targeted snapshots never update the public cache.
+            if let InteractionHostMessage::Snapshot { snapshot } = &message {
+                let stale = st
+                    .store
+                    .with_session(session_id, |s| {
+                        s.interaction_snapshot
+                            .as_ref()
+                            .map(|current| snapshot.revision < current.revision)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(true);
+                if stale {
+                    return true;
+                }
+            }
+            let frame = interaction_frame(message.clone());
+            if !deliver_targeted_interaction(st, session_id, &cid, &frame)
+                && !st.config.peers.is_empty()
+                && !st.config.internal_secret.is_empty()
+            {
+                // Client may be sharded on a peer while this host link
+                // is the only one up. Forward once; the peer dedupes
+                // against direct delivery when both links are up.
+                let st = st.clone();
+                let session_id = session_id.to_string();
+                tokio::spawn(async move {
+                    crate::internal::forward_interaction_to_client(
+                        &st,
+                        &session_id,
+                        host_epoch,
+                        &cid,
+                        &message,
+                    )
+                    .await;
+                });
+            }
             let _ = st.store.with_session(session_id, |s| s.touch());
         }
         _ => {}
@@ -764,6 +861,47 @@ fn send_to_client(st: &AppState, session_id: &str, client_id: &str, frame: &str)
     }
 }
 
+/// Deliver a targeted host -> audience interaction frame to a client
+/// connected to THIS node, deduped against the same frame arriving via
+/// peer forwarding (the host transport sends targeted frames to every
+/// node it is connected to). Returns true when delivered locally.
+pub fn deliver_targeted_interaction(
+    st: &AppState,
+    session_id: &str,
+    client_id: &str,
+    frame: &str,
+) -> bool {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    client_id.hash(&mut hasher);
+    frame.hash(&mut hasher);
+    let frame_hash = hasher.finish();
+    let now = now_ms();
+    let tx = st
+        .store
+        .with_session(session_id, |s| {
+            let tx = s.clients.get(client_id).map(|c| c.tx.clone())?;
+            if s.claim_targeted_interaction(frame_hash, now) {
+                Some(tx)
+            } else {
+                None
+            }
+        })
+        .flatten();
+    match tx {
+        Some(tx) => {
+            if tx.try_send(frame.to_string()).is_err() {
+                st.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        }
+        None => false,
+    }
+}
+
 // 8 args: the lease joins the existing upgrade context (state, peer
 // identity, query, headers) that already threaded through this handler.
 #[allow(clippy::too_many_arguments)]
@@ -795,7 +933,10 @@ async fn handle_client_upgrade(
     let mode_ok = st
         .store
         .with_session(&session_id, |s| (s.mode, s.clients.len()))
-        .map(|(mode, local)| { let limit = st.session_limit(mode); limit == 0 || local < limit });
+        .map(|(mode, local)| {
+            let limit = st.session_limit(mode);
+            limit == 0 || local < limit
+        });
     if mode_ok != Some(true) {
         return (StatusCode::TOO_MANY_REQUESTS, "Session is full").into_response();
     }
@@ -986,7 +1127,19 @@ async fn handle_client_text(
     // Session deleted/expired under a still-connected socket: close it
     // on the next inbound frame instead of lingering as a ghost task
     // (and connection slot) until the client happens to disconnect.
-    if !st.store.contains(session_id) {
+    // Replaced-socket fencing: after a reconnect registers a new entry
+    // for this clientId, the old socket must not write (or burn the new
+    // entry's rate budget) as that participant.
+    let current = st
+        .store
+        .with_session(session_id, |s| {
+            s.clients
+                .get(client_id)
+                .map(|c| c.tx.same_channel(self_tx))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if !current {
         return false;
     }
     let parsed: Result<serde_json::Value, _> = serde_json::from_str(text);
@@ -1096,40 +1249,52 @@ async fn handle_client_text(
             );
             return true;
         };
-        match st.store.host_of(session_id) {
-            Some(host_tx) => {
-                let frame = serde_json::to_string(&ServerToHostMessage::Interaction {
-                    client_id: client_id.to_string(),
-                    message,
-                })
-                .unwrap_or_default();
-                if host_tx.try_send(frame).is_err() {
-                    st.dropped_frames
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    send_interaction_to_tx(
-                        self_tx,
-                        InteractionHostMessage::Rejected {
-                            request_id,
-                            activity_id,
-                            code: InteractionErrorCode::HostOffline,
-                            message: "直播主持人目前離線。".into(),
-                        },
-                    );
-                } else {
-                    let _ = st.store.with_session(session_id, |s| s.touch());
-                }
-            }
-            None => {
-                send_interaction_to_tx(
-                    self_tx,
-                    InteractionHostMessage::Rejected {
-                        request_id,
-                        activity_id,
-                        code: InteractionErrorCode::HostOffline,
-                        message: "直播主持人目前離線。".into(),
-                    },
-                );
-            }
+        if !validate_client_message(&message) {
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::InvalidInput,
+                    message: "互動訊息內容不正確。".into(),
+                },
+            );
+            return true;
+        }
+        // Deliver to the host on this node; if that link is down (or its
+        // bounded queue is full), forward once over the signed internal
+        // channel to a peer node holding the host connection, so a
+        // vote/answer is not lost while the host is reachable on the
+        // other shard. The peer never re-forwards.
+        let epoch = st.store.with_session(session_id, |s| s.epoch).unwrap_or(0);
+        let mut delivered = false;
+        if let Some(host_tx) = st.store.host_of(session_id) {
+            let frame = serde_json::to_string(&ServerToHostMessage::Interaction {
+                client_id: client_id.to_string(),
+                message: message.clone(),
+            })
+            .unwrap_or_default();
+            delivered = host_tx.try_send(frame).is_ok();
+        }
+        if !delivered && !st.config.peers.is_empty() && !st.config.internal_secret.is_empty() {
+            delivered =
+                crate::internal::forward_interaction(st, session_id, epoch, client_id, &message)
+                    .await;
+        }
+        if delivered {
+            let _ = st.store.with_session(session_id, |s| s.touch());
+        } else {
+            st.dropped_frames
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            send_interaction_to_tx(
+                self_tx,
+                InteractionHostMessage::Rejected {
+                    request_id,
+                    activity_id,
+                    code: InteractionErrorCode::HostOffline,
+                    message: "直播主持人目前離線。".into(),
+                },
+            );
         }
         return true;
     }
@@ -1456,6 +1621,7 @@ mod tests {
             clients: HashMap::new(),
             latest_motion: HashMap::new(),
             interaction_snapshot: None,
+            recent_targeted_interaction: std::collections::VecDeque::new(),
         }
     }
 

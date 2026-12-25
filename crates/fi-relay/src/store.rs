@@ -4,7 +4,7 @@ use fi_protocol::{
     WavingItemPreset,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
@@ -130,6 +130,10 @@ pub struct Session {
     pub latest_motion: HashMap<String, (u64, f64, u64)>,
     /// Latest interaction snapshot broadcast by the host (revision monotonic).
     pub interaction_snapshot: Option<InteractionSnapshot>,
+    /// Recently delivered targeted interaction frames (hash, ms), used
+    /// to dedupe host replies that arrive both directly and via peer
+    /// forwarding when the host is connected to both nodes.
+    pub recent_targeted_interaction: VecDeque<(u64, u64)>,
 }
 
 impl Session {
@@ -138,6 +142,30 @@ impl Session {
     }
     pub fn touch_at(&mut self, now: u64) {
         self.last_activity = now;
+    }
+    /// Claim a targeted interaction frame for delivery: true the first
+    /// time this exact frame is seen within the dedupe window.
+    pub fn claim_targeted_interaction(&mut self, frame_hash: u64, now: u64) -> bool {
+        while let Some(&(_, ts)) = self.recent_targeted_interaction.front() {
+            if now.saturating_sub(ts) > 10_000 {
+                self.recent_targeted_interaction.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self
+            .recent_targeted_interaction
+            .iter()
+            .any(|(h, _)| *h == frame_hash)
+        {
+            return false;
+        }
+        self.recent_targeted_interaction
+            .push_back((frame_hash, now));
+        while self.recent_targeted_interaction.len() > 512 {
+            self.recent_targeted_interaction.pop_front();
+        }
+        true
     }
     pub fn is_expired(&self, now: u64) -> bool {
         now >= self.expires_at
@@ -282,6 +310,7 @@ impl Store {
                     clients: std::mem::take(&mut s.clients),
                     latest_motion: std::mem::take(&mut s.latest_motion),
                     interaction_snapshot: s.interaction_snapshot.take(),
+                    recent_targeted_interaction: std::mem::take(&mut s.recent_targeted_interaction),
                 });
                 false
             } else {

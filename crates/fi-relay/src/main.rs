@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod interaction;
 mod internal;
 mod ratelimit;
 mod store;

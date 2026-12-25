@@ -699,6 +699,7 @@ pub async fn create_session(
         clients: HashMap::new(),
         latest_motion: HashMap::new(),
         interaction_snapshot: None,
+        recent_targeted_interaction: std::collections::VecDeque::new(),
     };
     {
         let mut map = match st.store.sessions.write() {
@@ -1307,23 +1308,64 @@ async fn interactive_page(State(st): State<AppState>, uri: axum::http::Uri) -> R
         .unwrap_or("")
         .trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
-    if rel.contains("..") || rel.contains('\\') {
+    if rel.contains("..") || rel.contains('\\') || rel.contains('%') {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     }
-    match tokio::fs::read(st.config.interactive_dir.join(rel)).await {
+    // Confine to the interactive directory even if it contains symlinks:
+    // the canonical target must stay under the canonical base.
+    let base = match tokio::fs::canonicalize(&st.config.interactive_dir).await {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::NOT_FOUND, "Not found").into_response(),
+    };
+    let target = match tokio::fs::canonicalize(base.join(rel)).await {
+        Ok(t) if t.starts_with(&base) && t.is_file() => t,
+        _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
+    };
+    match tokio::fs::read(&target).await {
         Ok(bytes) => {
             let mut r = Response::new(axum::body::Body::from(bytes));
-            r.headers_mut().insert(
+            let headers = r.headers_mut();
+            headers.insert(
                 "content-type",
                 axum::http::HeaderValue::from_static(interactive_content_type(rel)),
             );
-            r.headers_mut().insert(
+            headers.insert(
                 "cache-control",
                 axum::http::HeaderValue::from_static(if rel.ends_with(".html") {
                     "no-store"
                 } else {
                     "public, max-age=300"
                 }),
+            );
+            // The page is self-contained (external JS/CSS only); it
+            // fetches credentials and opens WebSockets to this node and
+            // configured peer nodes for failover, nothing else.
+            let mut connect = "'self' ws: wss:".to_string();
+            for peer in &st.config.peers {
+                if let Ok(u) = url::Url::parse(peer) {
+                    connect.push(' ');
+                    connect.push_str(&u.origin().ascii_serialization());
+                }
+            }
+            let csp = format!(
+                "default-src 'none'; script-src 'self'; style-src 'self'; \
+                 img-src 'self' data:; connect-src {connect}; \
+                 base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            );
+            if let Ok(v) = csp.parse() {
+                headers.insert("content-security-policy", v);
+            }
+            headers.insert(
+                "x-content-type-options",
+                axum::http::HeaderValue::from_static("nosniff"),
+            );
+            headers.insert(
+                "referrer-policy",
+                axum::http::HeaderValue::from_static("no-referrer"),
+            );
+            headers.insert(
+                "x-frame-options",
+                axum::http::HeaderValue::from_static("DENY"),
             );
             r
         }
@@ -1379,6 +1421,18 @@ pub fn router(st: AppState) -> Router {
         .route(
             "/internal/v1/sessions/{id}/epoch",
             post(crate::internal::sync_epoch_handler),
+        )
+        .route(
+            "/internal/v1/sessions/{id}/interaction-snapshot",
+            post(crate::internal::sync_interaction_snapshot_handler),
+        )
+        .route(
+            "/internal/v1/sessions/{id}/interaction",
+            post(crate::internal::forward_interaction_handler),
+        )
+        .route(
+            "/internal/v1/sessions/{id}/interaction-client",
+            post(crate::internal::forward_interaction_to_client_handler),
         )
         .route("/internal/v1/health", get(crate::internal::health_handler))
         .fallback_service(audience_service)
