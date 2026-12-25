@@ -396,6 +396,52 @@ async function waitForText(selector, needle, timeout = 30000) {
   }, { timeout, timeoutMsg: `expected ${selector} to contain ${JSON.stringify(needle)}`, interval: 250 })
 }
 
+// The tunnel-mode select is disabled while store.busy / servicePending
+// (e.g. a service stop still unwinding in the frontend). EdgeDriver's
+// selectOption on a disabled select (or disabled option) is a silent
+// no-op: no throw, no change event, no IPC — the DOM value just stays on
+// the old mode, which is exactly how stage 7b used to fail. Wait for the
+// control to be genuinely operable before selecting, then verify the
+// backend-persisted setting via get_settings IPC, not only the DOM
+// value (Svelte can snap the DOM back to the old mode while busy).
+async function waitTunnelSelectEnabled(selectEl, value) {
+  await browser.waitUntil(async () => {
+    try {
+      if (!(await selectEl.isEnabled())) return false
+      return await browser.execute(v => {
+        const opt = document.querySelector(`.tunnel-mode-select option[value="${v}"]`)
+        return !!opt && !opt.disabled
+      }, value)
+    } catch {
+      return false
+    }
+  }, { timeout: 15000, timeoutMsg: `tunnel mode select enabled for ${value}`, interval: 250 })
+}
+
+async function backendTunnelMode() {
+  try {
+    return await browser.executeAsync(async done => {
+      try {
+        done((await window.__TAURI_INTERNALS__.invoke('get_settings')).tunnelMode)
+      } catch {
+        done(null)
+      }
+    })
+  } catch {
+    return null
+  }
+}
+
+async function waitTunnelModePersisted(selectEl, value) {
+  await browser.waitUntil(async () => {
+    try {
+      return (await selectEl.getValue()) === value && (await backendTunnelMode()) === value
+    } catch {
+      return false
+    }
+  }, { timeout: 15000, timeoutMsg: `tunnel mode persisted as ${value}`, interval: 250 })
+}
+
 async function installErrorCollector() {
   await browser.execute(() => {
     window.__e2eErrors = []
@@ -655,10 +701,9 @@ try {
   check('P2P option present and enabled', !!byValue['vps-p2p'] && (await byValue['vps-p2p'].isEnabled()))
   check('P2P option labelled with 500 cap', (await byValue['vps-p2p'].getText()).includes('500'))
   check('vps-relay option enabled (local relays configured)', await byValue['vps-relay'].isEnabled())
+  await waitTunnelSelectEnabled(select, 'vps-relay')
   await select.selectByAttribute('value', 'vps-relay')
-  await browser.waitUntil(async () => (await select.getValue()) === 'vps-relay', {
-    timeout: 15000, timeoutMsg: 'tunnel mode persisted as vps-relay', interval: 250,
-  })
+  await waitTunnelModePersisted(select, 'vps-relay')
   check('vps-relay selected and persisted', true)
   check('mode hint makes no WebRTC-direct claim', !(await textOf('#tunnel-mode-hint')).includes('WebRTC 連線（PeerConnection）'))
 
@@ -835,10 +880,27 @@ try {
   // (audience.js requires maxTouchPoints > 0, like a real phone).
   {
     const p2pSelect = await browser.$('.tunnel-mode-select')
+    await waitTunnelSelectEnabled(p2pSelect, 'vps-p2p')
     await p2pSelect.selectByAttribute('value', 'vps-p2p')
-    await browser.waitUntil(async () => (await p2pSelect.getValue()) === 'vps-p2p', {
-      timeout: 15000, timeoutMsg: 'tunnel mode persisted as vps-p2p', interval: 250,
-    })
+    try {
+      await waitTunnelModePersisted(p2pSelect, 'vps-p2p')
+    } catch (e) {
+      let diag = null
+      try {
+        diag = await browser.execute(() => {
+          const el = document.querySelector('.tunnel-mode-select')
+          const opt = document.querySelector('.tunnel-mode-select option[value="vps-p2p"]')
+          return {
+            domValue: el?.value ?? null,
+            selectDisabled: el?.disabled ?? null,
+            p2pOptionDisabled: opt?.disabled ?? null,
+            errors: window.__e2eErrors || [],
+          }
+        })
+      } catch { /* diagnostics best effort */ }
+      console.log(`[desktop-e2e] 7b mode-persist diagnostics: ${JSON.stringify(diag)} backendTunnelMode=${await backendTunnelMode()}`)
+      throw e
+    }
     check('vps-p2p selected and persisted', true)
     const startBtnP2p = await browser.$("//button[normalize-space()='啟動服務']")
     await startBtnP2p.waitForDisplayed({ timeout: 15000 })
