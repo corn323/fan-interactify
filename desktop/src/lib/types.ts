@@ -80,12 +80,25 @@ export type InteractionActivityKind =
   | 'qa'
   | 'raffle'
   | 'test'
-export type InteractionActivityStatus = 'draft' | 'open' | 'ended'
+export type InteractionActivityStatus = 'draft' | 'open' | 'locked' | 'revealed' | 'ended'
 export type InteractionReactionKind = 'heart' | 'clap' | 'fire' | 'laugh'
+export type QuizQuestionType = 'single' | 'true-false' | 'short-answer' | 'song'
+export type InteractionSelectionMode = 'single' | 'multiple'
 
 export interface InteractionOption {
   id: string
   label: string
+}
+
+export interface QuizQuestionInput {
+  questionType: QuizQuestionType
+  prompt: string
+  options?: InteractionOption[]
+  correctOptionId?: string | null
+  acceptedAnswers?: string[]
+  durationSecs?: number
+  singer?: string | null
+  songTitle?: string | null
 }
 
 export interface InteractionActivityInput {
@@ -95,6 +108,10 @@ export interface InteractionActivityInput {
   options?: InteractionOption[]
   allowChange?: boolean
   correctOptionId?: string | null
+  questions?: QuizQuestionInput[]
+  selectionMode?: InteractionSelectionMode
+  showLiveResults?: boolean
+  durationSecs?: number
 }
 
 export interface InteractionTally {
@@ -115,6 +132,35 @@ export interface InteractionActivityView {
   endedAt?: number
   testCount: number
   tallies: InteractionTally[]
+  questionType?: QuizQuestionType
+  selectionMode?: InteractionSelectionMode
+  showLiveResults?: boolean
+  durationSecs?: number
+  startedAt?: number
+  endsAt?: number
+  lockedAt?: number
+  revealedAt?: number
+  submittedCount: number
+  correctCount?: number
+  correctOptionId?: string
+  correctText?: string
+  acceptedAnswers: string[]
+  questionIndex?: number
+  totalQuestions?: number
+  singer?: string
+  songTitle?: string
+  // Host view only (audience snapshots always carry an empty list).
+  questions: QuizQuestionInput[]
+}
+
+export interface InteractionViewerState {
+  participantId: string
+  submitted: boolean
+  optionId?: string
+  optionIds: string[]
+  textSubmitted: boolean
+  correct?: boolean
+  pointsEarned: number
 }
 
 export interface InteractionReactionCounts {
@@ -144,6 +190,8 @@ export interface InteractionSnapshot {
   goal: InteractionGoal
   leaderboard: InteractionLeaderboardEntry[]
   participantCount: number
+  // Host/desktop snapshots never carry a viewer block (audience-only).
+  viewer?: InteractionViewerState | null
 }
 
 export interface InteractionStatePayload {

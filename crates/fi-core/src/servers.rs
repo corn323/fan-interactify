@@ -14,7 +14,7 @@ use axum::{
 };
 use fi_protocol::{
     AudienceEvent, ClientToServerMessage, InteractionClientMessage, InteractionErrorCode,
-    InteractionHostMessage, InteractionSnapshot, ServerToClientMessage, INTERACTION_MESSAGE_LIMIT,
+    InteractionHostMessage, ServerToClientMessage, INTERACTION_MESSAGE_LIMIT,
     INTERACTION_MESSAGE_MAX_BYTES, INTERACTION_MESSAGE_WINDOW_MS, INTERACTION_PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
@@ -436,8 +436,28 @@ async fn interaction_ws_upgrade(
     if !ctx.token.is_valid(q.get("t").map(|s| s.as_str())) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+    // Stable-participant resume (Quick parity with VPS, where the Relay
+    // clientId is stable across reconnects): the audience page stores the
+    // server-minted participantId (24 lowercase hex) in sessionStorage and
+    // offers it back as `pid` on reconnect, so scores/submissions survive
+    // a dropped socket within the same browser session. Anything else is
+    // ignored and a fresh id is minted.
+    let resumed_pid = q.get("pid").filter(|pid| is_resumable_participant_id(pid));
+    let participant_id = resumed_pid
+        .map(|pid| pid.to_string())
+        .unwrap_or_else(mint_participant_id);
     ws.max_message_size(INTERACTION_MESSAGE_MAX_BYTES)
-        .on_upgrade(move |socket| run_interaction_socket(ctx, socket))
+        .on_upgrade(move |socket| run_interaction_socket(ctx, socket, participant_id))
+}
+
+/// A resumable Quick participant id is exactly a previously minted one:
+/// 24 lowercase hex characters (96 bits). Accepting only this shape means
+/// a client can only resume an identity the server itself issued.
+fn is_resumable_participant_id(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn interaction_frame(message: InteractionHostMessage) -> String {
@@ -467,13 +487,12 @@ async fn send_interaction_error(
     .await
 }
 
-async fn run_interaction_socket(ctx: ServerCtx, mut socket: WebSocket) {
-    let participant_id = mint_participant_id();
+async fn run_interaction_socket(ctx: ServerCtx, mut socket: WebSocket, participant_id: String) {
     let mut updates = ctx.interaction.subscribe();
     let welcome = InteractionHostMessage::Welcome {
         participant_id: participant_id.clone(),
         protocol_version: INTERACTION_PROTOCOL_VERSION,
-        snapshot: ctx.interaction.snapshot(),
+        snapshot: ctx.interaction.snapshot_for_participant(&participant_id),
     };
     if !send_interaction_message(&mut socket, welcome).await {
         return;
@@ -552,13 +571,42 @@ async fn run_interaction_socket(ctx: ServerCtx, mut socket: WebSocket) {
                             ).await { break; }
                             continue;
                         }
-                        if let Err(err) = ctx.interaction.handle_message(&participant_id, &message) {
-                            if !send_interaction_error(
-                                &mut socket,
-                                &request_id,
-                                activity_id.as_deref(),
-                                err,
-                            ).await { break; }
+                        match ctx
+                            .interaction
+                            .handle_message_tracked(&participant_id, &message)
+                        {
+                            Ok((_, duplicate)) => {
+                                if duplicate {
+                                    // Lost-response retry: the broadcast for
+                                    // the original apply already happened (or
+                                    // its frame was lost). Re-send this
+                                    // client's current personal snapshot so
+                                    // the retry is answered idempotently.
+                                    let snapshot = ctx
+                                        .interaction
+                                        .snapshot_for_participant(&participant_id);
+                                    if !send_interaction_message(
+                                        &mut socket,
+                                        InteractionHostMessage::Snapshot { snapshot },
+                                    )
+                                    .await
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                if !send_interaction_error(
+                                    &mut socket,
+                                    &request_id,
+                                    activity_id.as_deref(),
+                                    err,
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                            }
                         }
                     }
                     Some(Ok(WsMessage::Ping(p))) => { let _ = socket.send(WsMessage::Pong(p)).await; }
@@ -568,18 +616,24 @@ async fn run_interaction_socket(ctx: ServerCtx, mut socket: WebSocket) {
                 }
             }
             update = updates.recv() => {
-                let snapshot: Option<InteractionSnapshot> = match update {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        Some(ctx.interaction.snapshot())
+                // The broadcast payload is the full HOST snapshot; never
+                // forward it. Re-derive this client's audience+personal
+                // view from the manager instead.
+                match update {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let snapshot = ctx
+                            .interaction
+                            .snapshot_for_participant(&participant_id);
+                        if !send_interaction_message(
+                            &mut socket,
+                            InteractionHostMessage::Snapshot { snapshot },
+                        )
+                        .await
+                        {
+                            break;
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-                if let Some(snapshot) = snapshot {
-                    if !send_interaction_message(
-                        &mut socket,
-                        InteractionHostMessage::Snapshot { snapshot },
-                    ).await { break; }
                 }
             }
             _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
@@ -711,10 +765,12 @@ async fn interaction_live_upgrade(
 
 async fn run_interaction_live_socket(ctx: ServerCtx, mut socket: WebSocket) {
     let mut updates = ctx.interaction.subscribe();
+    // OBS receives the audience view: hidden vote tallies and
+    // pre-reveal answers must never appear on the stream overlay.
     if !send_interaction_message(
         &mut socket,
         InteractionHostMessage::Snapshot {
-            snapshot: ctx.interaction.snapshot(),
+            snapshot: ctx.interaction.snapshot_for_audience(),
         },
     )
     .await
@@ -734,8 +790,10 @@ async fn run_interaction_live_socket(ctx: ServerCtx, mut socket: WebSocket) {
             }
             update = updates.recv() => {
                 let snapshot = match update {
-                    Ok(snapshot) => snapshot,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => ctx.interaction.snapshot(),
+                    Ok(_) => ctx.interaction.snapshot_for_audience(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        ctx.interaction.snapshot_for_audience()
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 if !send_interaction_message(&mut socket, InteractionHostMessage::Snapshot { snapshot }).await {

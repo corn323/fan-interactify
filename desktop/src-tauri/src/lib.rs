@@ -228,6 +228,50 @@ fn interaction_end_activity(app: tauri::AppHandle) -> Result<InteractionActivity
 }
 
 #[tauri::command]
+fn interaction_replace_draft_activity(
+    app: tauri::AppHandle,
+    input: InteractionActivityInput,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_replace_draft_activity(input)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_lock_activity(app: tauri::AppHandle) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_lock_activity()
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_reveal_activity(
+    app: tauri::AppHandle,
+    correct_option_id: Option<String>,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_reveal_activity(correct_option_id.as_deref())
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_next_question(app: tauri::AppHandle) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_next_question()
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_correct_prediction(
+    app: tauri::AppHandle,
+    correct_option_id: String,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_correct_prediction(&correct_option_id)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
 async fn generate_short_url(
     app: tauri::AppHandle,
     force: Option<bool>,
@@ -485,6 +529,11 @@ pub fn run() {
             interaction_start_activity,
             interaction_update_activity,
             interaction_end_activity,
+            interaction_replace_draft_activity,
+            interaction_lock_activity,
+            interaction_reveal_activity,
+            interaction_next_question,
+            interaction_correct_prediction,
             generate_short_url,
             service_start,
             service_stop,

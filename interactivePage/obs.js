@@ -10,6 +10,8 @@
   const activityTitle = document.getElementById('activity-title')
   const activityPrompt = document.getElementById('activity-prompt')
   const activityMeta = document.getElementById('activity-meta')
+  const activityResultsEl = document.getElementById('activity-results')
+  const activityCorrectEl = document.getElementById('activity-correct')
   const participantCountEl = document.getElementById('participant-count')
   const leaderboardBlock = document.getElementById('leaderboard-block')
   const leaderboardEl = document.getElementById('leaderboard')
@@ -59,8 +61,84 @@
       && (Number(snapshot.participantCount) || 0) === 0
   }
 
+  function optionLabel(activity, optionId) {
+    const found = (activity.options || []).find(opt => opt && opt.id === optionId)
+    return found ? String(found.label) : String(optionId || '')
+  }
+
+  function metaTextFor(activity) {
+    const parts = []
+    if (activity.kind === 'quiz') {
+      if (typeof activity.questionIndex === 'number' && typeof activity.totalQuestions === 'number') {
+        parts.push(`第 ${activity.questionIndex + 1} / ${activity.totalQuestions} 題`)
+      }
+      if (activity.singer) {
+        parts.push(`歌手：${activity.singer}`)
+      }
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已收到 ${activity.submittedCount} 份`)
+      }
+    }
+    else if (activity.kind === 'vote') {
+      parts.push(activity.selectionMode === 'multiple' ? '多選投票' : '單選投票')
+      if (Array.isArray(activity.tallies) && activity.tallies.length > 0 && typeof activity.submittedCount === 'number') {
+        parts.push(`已收到 ${activity.submittedCount} 票`)
+      }
+    }
+    else if (activity.kind === 'prediction') {
+      parts.push('預測')
+      if (typeof activity.submittedCount === 'number') {
+        parts.push(`已收到 ${activity.submittedCount} 份預測`)
+      }
+    }
+    if (activity.status === 'open' && typeof activity.endsAt === 'number') {
+      parts.push(`剩餘 ${Math.max(0, Math.ceil((activity.endsAt - Date.now()) / 1000))} 秒`)
+    }
+    return parts.join(' · ')
+  }
+
+  function renderActivityResults(activity) {
+    const tallies = Array.isArray(activity.tallies) ? activity.tallies : []
+    activityResultsEl.textContent = ''
+    activityResultsEl.hidden = tallies.length === 0
+    if (tallies.length === 0) {
+      return
+    }
+    const total = Number(activity.submittedCount) || 0
+    for (const tally of tallies) {
+      if (!tally || typeof tally.optionId !== 'string') {
+        continue
+      }
+      const count = Number(tally.count) || 0
+      const item = document.createElement('li')
+      item.className = activity.correctOptionId === tally.optionId
+        ? 'obs-activity-result correct'
+        : 'obs-activity-result'
+      const label = document.createElement('span')
+      label.className = 'obs-activity-result-label'
+      label.textContent = optionLabel(activity, tally.optionId)
+      const track = document.createElement('span')
+      track.className = 'obs-activity-result-track'
+      const fill = document.createElement('span')
+      fill.className = 'obs-activity-result-fill'
+      fill.style.width = `${total > 0 ? Math.min(100, Math.round((count / total) * 100)) : 0}%`
+      track.appendChild(fill)
+      const countEl = document.createElement('strong')
+      countEl.className = 'obs-activity-result-count'
+      countEl.textContent = String(count)
+      item.appendChild(label)
+      item.appendChild(track)
+      item.appendChild(countEl)
+      activityResultsEl.appendChild(item)
+    }
+  }
+
   function renderActivity(snapshot) {
     const activity = snapshot.primaryActivity
+    activityResultsEl.hidden = true
+    activityResultsEl.textContent = ''
+    activityCorrectEl.hidden = true
+    activityCorrectEl.textContent = ''
     if (!activity) {
       activityBadge.textContent = '無活動'
       activityBadge.dataset.status = 'none'
@@ -77,7 +155,11 @@
       ? '進行中'
       : status === 'draft'
         ? '尚未開始'
-        : '已結束'
+        : status === 'locked'
+          ? '已鎖定'
+          : status === 'revealed'
+            ? '已揭曉'
+            : '已結束'
     activityTitle.textContent = typeof activity.title === 'string' && activity.title
       ? activity.title
       : '未命名活動'
@@ -95,8 +177,27 @@
       activityMeta.hidden = false
     }
     else {
-      activityMeta.textContent = ''
-      activityMeta.hidden = true
+      const meta = metaTextFor(activity)
+      activityMeta.textContent = meta
+      activityMeta.hidden = !meta
+    }
+    // Results/correct answers arrive only when the server publishes them
+    // (revealed quiz/prediction, ended or live-visible vote). The OBS
+    // layer never derives counts from hidden data.
+    renderActivityResults(activity)
+    const revealedish = status === 'revealed' || (status === 'ended' && activity.revealedAt)
+    if (revealedish && activity.kind !== 'vote') {
+      let correctText = ''
+      if (activity.correctOptionId) {
+        correctText = optionLabel(activity, activity.correctOptionId)
+      }
+      else if (activity.correctText) {
+        correctText = String(activity.correctText)
+      }
+      if (correctText) {
+        activityCorrectEl.textContent = `正確答案：${correctText}`
+        activityCorrectEl.hidden = false
+      }
     }
   }
 
@@ -187,6 +288,10 @@
     if (snapshot.protocolVersion !== undefined && snapshot.protocolVersion !== PROTOCOL_VERSION) {
       return
     }
+    // Monotonic revision guard (0 = session reset, always accepted).
+    if (snapshot.revision !== 0 && snapshot.revision < state.revision) {
+      return
+    }
     state.revision = snapshot.revision
     renderSnapshot(snapshot)
   }
@@ -271,6 +376,17 @@
       return
     }
     setConnection('connecting', '連線中…')
+    window.setInterval(() => {
+      const snapshot = state.snapshot
+      const current = snapshot && snapshot.primaryActivity
+      if (current && current.status === 'open' && typeof current.endsAt === 'number') {
+        const meta = metaTextFor(current)
+        if (meta) {
+          activityMeta.textContent = meta
+          activityMeta.hidden = false
+        }
+      }
+    }, 500)
     void connect()
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || state.stopped || state.connecting) {

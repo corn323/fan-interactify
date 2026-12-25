@@ -365,6 +365,10 @@ async fn local_servers_and_ws_flow() {
             options: Vec::new(),
             allow_change: false,
             correct_option_id: None,
+            questions: Vec::new(),
+            selection_mode: Default::default(),
+            show_live_results: false,
+            duration_secs: 0,
         })
         .expect("create interaction activity");
     assert_eq!(
@@ -466,7 +470,8 @@ async fn local_servers_and_ws_flow() {
         v["message"]["type"] == "rejected" && v["message"]["requestId"] == "req-choice"
     })
     .await;
-    assert_eq!(rejected["message"]["code"], "unsupported_action");
+    // Choice is a real action now; on a Test activity it is the wrong action.
+    assert_eq!(rejected["message"]["code"], "wrong_action");
     assert_eq!(
         svc.interaction_snapshot()
             .primary_activity

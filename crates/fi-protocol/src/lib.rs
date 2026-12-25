@@ -5,6 +5,7 @@
 //! so v1 peers ignore them.
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const P2P_VIEWER_LIMIT: usize = 500;
@@ -37,6 +38,39 @@ pub const INTERACTION_GOAL_MAX_STEP: u32 = 5;
 pub const INTERACTION_GOAL_DEFAULT_TARGET: u64 = 100;
 pub const INTERACTION_PARTICIPANTS_MAX: usize = 5_000;
 pub const INTERACTION_DEDUPE_CAP: usize = 4_096;
+pub const INTERACTION_QUIZ_QUESTIONS_MAX: usize = 20;
+pub const INTERACTION_ACCEPTED_ANSWERS_MAX: usize = 20;
+pub const INTERACTION_DURATION_SECS_MIN: u64 = 5;
+pub const INTERACTION_DURATION_SECS_MAX: u64 = 3_600;
+pub const INTERACTION_QUIZ_POINTS: u64 = 10;
+pub const INTERACTION_PREDICTION_POINTS: u64 = 10;
+
+/// Normalize a free-text answer for equality judging (short-answer / song
+/// guess): Unicode NFC, trim, collapse internal whitespace runs to one
+/// space, Unicode lowercase, drop zero-width characters. Punctuation and
+/// wording are preserved — judging is exact equality on this normalized
+/// form against the host's accepted answers, never fuzzy matching.
+pub fn normalize_interaction_answer(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.nfc() {
+        if matches!(ch, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
+        for lc in ch.to_lowercase() {
+            out.push(lc);
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -563,7 +597,53 @@ impl InteractionActivityKind {
 pub enum InteractionActivityStatus {
     Draft,
     Open,
+    Locked,
+    Revealed,
     Ended,
+}
+
+/// Quiz question kinds. `single`/`true-false` judge by option id;
+/// `short-answer`/`song` judge a free-text answer against the host's
+/// accepted answers (exact equality after `normalize_interaction_answer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuizQuestionType {
+    Single,
+    TrueFalse,
+    ShortAnswer,
+    Song,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InteractionSelectionMode {
+    #[default]
+    Single,
+    Multiple,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuizQuestionInput {
+    #[serde(rename = "questionType")]
+    pub question_type: QuizQuestionType,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub options: Vec<InteractionOption>,
+    #[serde(
+        default,
+        rename = "correctOptionId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correct_option_id: Option<String>,
+    #[serde(default, rename = "acceptedAnswers")]
+    pub accepted_answers: Vec<String>,
+    #[serde(default, rename = "durationSecs")]
+    pub duration_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub singer: Option<String>,
+    #[serde(default, rename = "songTitle", skip_serializing_if = "Option::is_none")]
+    pub song_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -589,6 +669,22 @@ pub struct InteractionActivityInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub correct_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuizQuestionInput>,
+    #[serde(default, rename = "selectionMode")]
+    pub selection_mode: InteractionSelectionMode,
+    #[serde(
+        default,
+        rename = "showLiveResults",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub show_live_results: bool,
+    #[serde(default, rename = "durationSecs", skip_serializing_if = "is_zero_u64")]
+    pub duration_secs: u64,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -620,6 +716,102 @@ pub struct InteractionActivityView {
     pub test_count: u64,
     #[serde(default)]
     pub tallies: Vec<InteractionTally>,
+    #[serde(
+        default,
+        rename = "questionType",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub question_type: Option<QuizQuestionType>,
+    #[serde(
+        default,
+        rename = "selectionMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub selection_mode: Option<InteractionSelectionMode>,
+    #[serde(
+        default,
+        rename = "showLiveResults",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub show_live_results: bool,
+    #[serde(default, rename = "durationSecs", skip_serializing_if = "is_zero_u64")]
+    pub duration_secs: u64,
+    #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(rename = "endsAt", default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<u64>,
+    #[serde(rename = "lockedAt", default, skip_serializing_if = "Option::is_none")]
+    pub locked_at: Option<u64>,
+    #[serde(
+        rename = "revealedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revealed_at: Option<u64>,
+    #[serde(rename = "submittedCount", default)]
+    pub submitted_count: u64,
+    #[serde(
+        rename = "correctCount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correct_count: Option<u64>,
+    #[serde(
+        rename = "correctOptionId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correct_option_id: Option<String>,
+    #[serde(
+        rename = "correctText",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub correct_text: Option<String>,
+    #[serde(default, rename = "acceptedAnswers")]
+    pub accepted_answers: Vec<String>,
+    #[serde(
+        rename = "questionIndex",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub question_index: Option<usize>,
+    #[serde(
+        rename = "totalQuestions",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_questions: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub singer: Option<String>,
+    #[serde(rename = "songTitle", default, skip_serializing_if = "Option::is_none")]
+    pub song_title: Option<String>,
+    /// Full quiz question configuration (host view only; the audience
+    /// filter always clears it). Lets the host UI re-edit a draft quiz.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuizQuestionInput>,
+}
+
+/// Per-participant state. Present only in snapshots addressed to one
+/// participant (Quick per-socket frames, VPS targeted frames); broadcast
+/// snapshots always carry `viewer: None` so the Relay cache never holds
+/// personal data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractionViewerState {
+    #[serde(rename = "participantId")]
+    pub participant_id: String,
+    #[serde(default)]
+    pub submitted: bool,
+    #[serde(rename = "optionId", default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, rename = "optionIds")]
+    pub option_ids: Vec<String>,
+    #[serde(default, rename = "textSubmitted")]
+    pub text_submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correct: Option<bool>,
+    #[serde(default, rename = "pointsEarned")]
+    pub points_earned: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -671,6 +863,8 @@ pub struct InteractionSnapshot {
     pub leaderboard: Vec<InteractionLeaderboardEntry>,
     #[serde(rename = "participantCount", default)]
     pub participant_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<InteractionViewerState>,
 }
 
 impl Default for InteractionSnapshot {
@@ -684,6 +878,7 @@ impl Default for InteractionSnapshot {
             goal: InteractionGoal::default(),
             leaderboard: Vec::new(),
             participant_count: 0,
+            viewer: None,
         }
     }
 }
@@ -719,6 +914,10 @@ pub enum InteractionAction {
     Choice {
         #[serde(rename = "optionId")]
         option_id: String,
+    },
+    MultiChoice {
+        #[serde(rename = "optionIds")]
+        option_ids: Vec<String>,
     },
     Text {
         text: String,
@@ -1199,5 +1398,88 @@ mod tests {
         });
         let parsed: ServerToHostMessage = serde_json::from_value(targeted_client.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), targeted_client);
+    }
+
+    #[test]
+    fn phase2_wire_shapes_and_answer_normalization() {
+        // New client actions round-trip.
+        let multi = r#"{"kind":"multi_choice","optionIds":["a","b"]}"#;
+        let action: InteractionAction = serde_json::from_str(multi).unwrap();
+        assert_eq!(
+            action,
+            InteractionAction::MultiChoice {
+                option_ids: vec!["a".into(), "b".into()]
+            }
+        );
+        assert_eq!(serde_json::to_string(&action).unwrap(), multi);
+
+        // Activity input with quiz questions / vote fields round-trips.
+        let input: InteractionActivityInput = serde_json::from_str(
+            r#"{"kind":"quiz","title":"猜歌場","questions":[{"questionType":"song","prompt":"聽前奏猜歌名","acceptedAnswers":["晴天","Jay Chou 晴天"],"durationSecs":30,"singer":"周杰倫","songTitle":"晴天"}],"allowChange":false}"#,
+        )
+        .unwrap();
+        assert_eq!(input.questions.len(), 1);
+        assert_eq!(input.questions[0].question_type, QuizQuestionType::Song);
+        assert_eq!(input.questions[0].duration_secs, 30);
+        let vote: InteractionActivityInput = serde_json::from_str(
+            r#"{"kind":"vote","title":"今晚唱哪首","options":[{"id":"a","label":"甲"}],"selectionMode":"multiple","showLiveResults":true,"durationSecs":60}"#,
+        )
+        .unwrap();
+        assert_eq!(vote.selection_mode, InteractionSelectionMode::Multiple);
+        assert!(vote.show_live_results);
+        assert_eq!(vote.duration_secs, 60);
+
+        // New activity statuses use lowercase wire names.
+        for (status, wire) in [
+            (InteractionActivityStatus::Locked, r#""locked""#),
+            (InteractionActivityStatus::Revealed, r#""revealed""#),
+        ] {
+            assert_eq!(serde_json::to_string(&status).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<InteractionActivityStatus>(wire).unwrap(),
+                status
+            );
+        }
+
+        // Snapshot with viewer + phase-2 activity fields round-trips;
+        // a legacy snapshot without them still parses with defaults.
+        let legacy = r#"{"protocolVersion":1,"revision":2,"updatedAt":123}"#;
+        let snap: InteractionSnapshot = serde_json::from_str(legacy).unwrap();
+        assert!(snap.viewer.is_none());
+        let with_viewer = r#"{"protocolVersion":1,"revision":3,"updatedAt":1,"primaryActivity":{"id":"a1","kind":"vote","status":"open","title":"今晚唱哪首","allowChange":false,"createdAt":1,"updatedAt":1,"testCount":0,"tallies":[],"selectionMode":"multiple","submittedCount":2},"reactions":{"heart":0,"clap":0,"fire":0,"laugh":0},"goal":{"current":0,"target":100},"leaderboard":[],"participantCount":2,"viewer":{"participantId":"p1","submitted":true,"optionIds":["a"],"textSubmitted":false,"pointsEarned":0}}"#;
+        let parsed: InteractionSnapshot = serde_json::from_str(with_viewer).unwrap();
+        let viewer = parsed.viewer.as_ref().unwrap();
+        assert_eq!(viewer.participant_id, "p1");
+        assert_eq!(viewer.option_ids, vec!["a".to_string()]);
+        let activity = parsed.primary_activity.as_ref().unwrap();
+        assert_eq!(
+            activity.selection_mode,
+            Some(InteractionSelectionMode::Multiple)
+        );
+        assert_eq!(activity.submitted_count, 2);
+        assert_eq!(
+            serde_json::from_str::<InteractionSnapshot>(&serde_json::to_string(&parsed).unwrap())
+                .unwrap(),
+            parsed
+        );
+
+        // Normalization: trim/collapse/case/NFC, no fuzzy punctuation folding.
+        assert_eq!(
+            normalize_interaction_answer("  Hello   World "),
+            "hello world"
+        );
+        assert_eq!(normalize_interaction_answer("CAFÉ"), "café");
+        // Decomposed e + combining acute NFC-composes to the same form.
+        assert_eq!(
+            normalize_interaction_answer("cafe\u{301}"),
+            normalize_interaction_answer("café")
+        );
+        assert_eq!(normalize_interaction_answer("a\u{200b}b"), "ab");
+        assert_ne!(
+            normalize_interaction_answer("晴天!"),
+            normalize_interaction_answer("晴天"),
+            "punctuation must not be folded away"
+        );
+        assert_eq!(normalize_interaction_answer("   "), "");
     }
 }

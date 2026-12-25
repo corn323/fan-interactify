@@ -1,6 +1,13 @@
 <script lang="ts">
   import { store } from '../lib/store.svelte'
   import StatusPill from '../components/StatusPill.svelte'
+  import type {
+    InteractionActivityInput,
+    InteractionActivityView,
+    InteractionOption,
+    InteractionSelectionMode,
+    QuizQuestionType,
+  } from '../lib/types'
 
   interface Props {
     navigate: (route: 'home' | 'settings' | 'waving-items' | 'interaction') => void
@@ -15,13 +22,25 @@
     { key: 'laugh', label: '笑聲' },
   ] as const
 
+  type ModuleKind = 'quiz' | 'vote' | 'prediction' | 'test'
+
+  interface QuestionDraft {
+    questionType: QuizQuestionType
+    prompt: string
+    options: InteractionOption[]
+    correctOptionId: string
+    acceptedText: string
+    durationSecs: number
+    singer: string
+    songTitle: string
+  }
+
   const snapshot = $derived(store.interaction)
   const activity = $derived(snapshot.primaryActivity)
   const joinUrl = $derived(store.interactionJoinUrl)
   const canOperate = $derived(store.serviceRunning && store.bridgeReady)
+  const busy = $derived(store.interactionBusy)
 
-  let title = $state('直播互動測試活動')
-  let prompt = $state('')
   let copied = $state<string | null>(null)
   let copyTimer = 0
 
@@ -45,11 +64,25 @@
     }
   })
 
+  // Local countdown clock (display only; the server deadline is authoritative).
+  let nowTick = $state(Date.now())
+  $effect(() => {
+    const timer = window.setInterval(() => {
+      nowTick = Date.now()
+    }, 500)
+    return () => window.clearInterval(timer)
+  })
+  const remainingSecs = $derived(
+    activity?.endsAt ? Math.max(0, Math.ceil((activity.endsAt - nowTick) / 1000)) : null,
+  )
+
   const statusLabel = $derived(
     (() => {
       switch (activity?.status) {
         case 'draft': return '草稿'
         case 'open': return '進行中'
+        case 'locked': return '已鎖定'
+        case 'revealed': return '已揭曉'
         case 'ended': return '已結束'
         default: return '尚未建立'
       }
@@ -57,8 +90,32 @@
   )
 
   const statusTone = $derived(
-    activity?.status === 'open' ? 'ok' as const : activity ? 'neutral' as const : 'neutral' as const,
+    activity?.status === 'open' || activity?.status === 'revealed'
+      ? 'ok' as const
+      : 'neutral' as const,
   )
+
+  const kindLabel = $derived(
+    (() => {
+      switch (activity?.kind) {
+        case 'quiz': return '問答／猜歌'
+        case 'vote': return activity.selectionMode === 'multiple' ? '投票（多選）' : '投票（單選）'
+        case 'prediction': return '預測'
+        case 'test': return '連線測試'
+        default: return ''
+      }
+    })(),
+  )
+
+  function questionTypeLabel(type: QuizQuestionType | undefined): string {
+    switch (type) {
+      case 'single': return '單選題'
+      case 'true-false': return '是非題'
+      case 'short-answer': return '簡答題'
+      case 'song': return '猜歌題'
+      default: return ''
+    }
+  }
 
   const goalPercent = $derived(
     (() => {
@@ -69,8 +126,17 @@
     })(),
   )
 
-  function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : '這一階段只提供連線測試活動。'
+  function tallyCount(optionId: string): number {
+    return activity?.tallies.find(t => t.optionId === optionId)?.count ?? 0
+  }
+
+  function tallyPercent(optionId: string): number {
+    const total = activity?.submittedCount ?? 0
+    if (total <= 0) {
+      return 0
+    }
+    // Multi-choice votes can exceed 100% in aggregate; cap per-option bar.
+    return Math.min(100, Math.round((tallyCount(optionId) / total) * 100))
   }
 
   async function copy(key: string, text: string): Promise<void> {
@@ -100,40 +166,6 @@
     }, 1800)
   }
 
-  async function onCreate(event: SubmitEvent): Promise<void> {
-    event.preventDefault()
-    const trimmedTitle = title.trim()
-    if (!trimmedTitle) {
-      return
-    }
-    const ok = await store.createInteractionActivity({
-      kind: 'test',
-      title: trimmedTitle,
-      prompt: prompt.trim() ? prompt.trim() : null,
-      options: [],
-      allowChange: false,
-      correctOptionId: null,
-    })
-    if (ok) {
-      prompt = ''
-    }
-  }
-
-  async function onSave(): Promise<void> {
-    if (!editTitle.trim()) {
-      return
-    }
-    await store.updateInteractionActivity(editTitle.trim(), editPrompt.trim())
-  }
-
-  async function startActivity(id: string): Promise<void> {
-    await store.startInteractionActivity(id)
-  }
-
-  async function endActivity(): Promise<void> {
-    await store.endInteractionActivity()
-  }
-
   async function openJoin(): Promise<void> {
     if (!joinUrl) {
       return
@@ -142,8 +174,327 @@
       await store.openExternal(joinUrl)
     }
     catch (error) {
-      store.interactionError = errorText(error)
+      store.interactionError = error instanceof Error ? error.message : '無法開啟互動連結。'
     }
+  }
+
+  // ---- module builder state ----
+  let builderOpen = $state(false)
+  let editingDraft = $state(false)
+  let moduleKind = $state<ModuleKind>('quiz')
+  let builderTitle = $state('')
+  let builderPrompt = $state('')
+  let builderAllowChange = $state(false)
+  let builderHint = $state<string | null>(null)
+
+  let optCounter = 0
+  function newOptionId(): string {
+    optCounter += 1
+    return `opt-${optCounter}`
+  }
+  function blankOption(label = ''): InteractionOption {
+    return { id: newOptionId(), label }
+  }
+  function blankQuestion(type: QuizQuestionType = 'single'): QuestionDraft {
+    return {
+      questionType: type,
+      prompt: '',
+      options: type === 'single' ? [blankOption(), blankOption()] : [],
+      correctOptionId: '',
+      acceptedText: '',
+      durationSecs: 0,
+      singer: '',
+      songTitle: '',
+    }
+  }
+  let quizQuestions = $state<QuestionDraft[]>([blankQuestion()])
+  let voteOptions = $state<InteractionOption[]>([blankOption(), blankOption()])
+  let voteSelection = $state<InteractionSelectionMode>('single')
+  let voteShowLive = $state(false)
+  let voteDuration = $state(0)
+  let predOptions = $state<InteractionOption[]>([blankOption(), blankOption()])
+  let predDuration = $state(0)
+
+  function resetBuilderFor(kind: ModuleKind): void {
+    moduleKind = kind
+    builderHint = null
+    if (kind === 'quiz' && (quizQuestions.length === 0)) {
+      quizQuestions = [blankQuestion()]
+    }
+    if (kind === 'vote' && voteOptions.length === 0) {
+      voteOptions = [blankOption(), blankOption()]
+    }
+    if (kind === 'prediction' && predOptions.length === 0) {
+      predOptions = [blankOption(), blankOption()]
+    }
+  }
+
+  function loadBuilderFromActivity(current: InteractionActivityView): void {
+    editingDraft = true
+    builderOpen = true
+    builderHint = null
+    moduleKind = current.kind === 'quiz' || current.kind === 'vote' || current.kind === 'prediction' || current.kind === 'test'
+      ? current.kind
+      : 'quiz'
+    builderTitle = current.title
+    builderAllowChange = current.allowChange
+    builderPrompt = current.kind === 'quiz' ? '' : (current.prompt ?? '')
+    if (current.kind === 'quiz') {
+      quizQuestions = (current.questions.length > 0 ? current.questions : []).map(q => ({
+        questionType: q.questionType,
+        prompt: q.prompt,
+        options: (q.options ?? []).map(o => ({ ...o })),
+        correctOptionId: q.correctOptionId ?? '',
+        acceptedText: (q.acceptedAnswers ?? []).join('\n'),
+        durationSecs: q.durationSecs ?? 0,
+        singer: q.singer ?? '',
+        songTitle: q.songTitle ?? '',
+      }))
+      if (quizQuestions.length === 0) {
+        quizQuestions = [blankQuestion()]
+      }
+    }
+    else if (current.kind === 'vote') {
+      voteOptions = current.options.map(o => ({ ...o }))
+      voteSelection = current.selectionMode ?? 'single'
+      voteShowLive = current.showLiveResults ?? false
+      voteDuration = current.durationSecs ?? 0
+    }
+    else if (current.kind === 'prediction') {
+      predOptions = current.options.map(o => ({ ...o }))
+      predDuration = current.durationSecs ?? 0
+    }
+  }
+
+  function cleanOptions(list: InteractionOption[]): InteractionOption[] | null {
+    if (list.length < 2 || list.length > 12) {
+      return null
+    }
+    const cleaned: InteractionOption[] = []
+    for (const opt of list) {
+      const label = opt.label.trim()
+      if (!label || label.length > 80) {
+        return null
+      }
+      cleaned.push({ id: opt.id, label })
+    }
+    return cleaned
+  }
+
+  function buildInput(): InteractionActivityInput | null {
+    const title = builderTitle.trim()
+    if (!title || title.length > 80) {
+      builderHint = '請輸入活動標題（最多 80 字）。'
+      return null
+    }
+    const prompt = builderPrompt.trim() ? builderPrompt.trim() : null
+    if (moduleKind === 'test') {
+      return {
+        kind: 'test',
+        title,
+        prompt,
+        options: [],
+        allowChange: false,
+        correctOptionId: null,
+      }
+    }
+    if (moduleKind === 'quiz') {
+      if (quizQuestions.length < 1 || quizQuestions.length > 20) {
+        builderHint = '問答活動需要 1 到 20 題。'
+        return null
+      }
+      const questions = []
+      for (const q of quizQuestions) {
+        const qPrompt = q.prompt.trim()
+        if (!qPrompt) {
+          builderHint = '每一題都需要題目文字。'
+          return null
+        }
+        if (q.durationSecs !== 0 && (q.durationSecs < 5 || q.durationSecs > 3600)) {
+          builderHint = '作答時間需為 0（不限時）或 5 到 3600 秒。'
+          return null
+        }
+        if (q.questionType === 'single') {
+          const opts = cleanOptions(q.options)
+          if (!opts) {
+            builderHint = '單選題需要 2 到 12 個有文字的選項。'
+            return null
+          }
+          if (!q.correctOptionId || !opts.some(o => o.id === q.correctOptionId)) {
+            builderHint = '單選題需要選擇正確答案。'
+            return null
+          }
+          questions.push({
+            questionType: q.questionType,
+            prompt: qPrompt,
+            options: opts,
+            correctOptionId: q.correctOptionId,
+            acceptedAnswers: [],
+            durationSecs: q.durationSecs,
+          })
+        }
+        else if (q.questionType === 'true-false') {
+          if (q.correctOptionId !== 'true' && q.correctOptionId !== 'false') {
+            builderHint = '是非題需要選擇正確答案。'
+            return null
+          }
+          questions.push({
+            questionType: q.questionType,
+            prompt: qPrompt,
+            options: [],
+            correctOptionId: q.correctOptionId,
+            acceptedAnswers: [],
+            durationSecs: q.durationSecs,
+          })
+        }
+        else {
+          const accepted = q.acceptedText.split('\n').map(s => s.trim()).filter(Boolean)
+          if (accepted.length < 1 || accepted.length > 20) {
+            builderHint = '文字作答題至少需要一個可接受答案（每行一個，最多 20 個）。'
+            return null
+          }
+          questions.push({
+            questionType: q.questionType,
+            prompt: qPrompt,
+            options: [],
+            correctOptionId: null,
+            acceptedAnswers: accepted,
+            durationSecs: q.durationSecs,
+            singer: q.questionType === 'song' && q.singer.trim() ? q.singer.trim() : null,
+            songTitle: q.questionType === 'song' && q.songTitle.trim() ? q.songTitle.trim() : null,
+          })
+        }
+      }
+      return {
+        kind: 'quiz',
+        title,
+        prompt,
+        options: [],
+        allowChange: builderAllowChange,
+        correctOptionId: null,
+        questions,
+      }
+    }
+    if (moduleKind === 'vote') {
+      const opts = cleanOptions(voteOptions)
+      if (!opts) {
+        builderHint = '投票需要 2 到 12 個有文字的選項。'
+        return null
+      }
+      if (voteDuration !== 0 && (voteDuration < 5 || voteDuration > 3600)) {
+        builderHint = '投票時間需為 0（不限時）或 5 到 3600 秒。'
+        return null
+      }
+      return {
+        kind: 'vote',
+        title,
+        prompt,
+        options: opts,
+        allowChange: builderAllowChange,
+        correctOptionId: null,
+        selectionMode: voteSelection,
+        showLiveResults: voteShowLive,
+        durationSecs: voteDuration,
+      }
+    }
+    // prediction
+    const opts = cleanOptions(predOptions)
+    if (!opts) {
+      builderHint = '預測需要 2 到 12 個有文字的選項。'
+      return null
+    }
+    if (predDuration !== 0 && (predDuration < 5 || predDuration > 3600)) {
+      builderHint = '鎖定時間需為 0（不自動鎖定）或 5 到 3600 秒。'
+      return null
+    }
+    return {
+      kind: 'prediction',
+      title,
+      prompt,
+      options: opts,
+      allowChange: builderAllowChange,
+      correctOptionId: null,
+      selectionMode: 'single',
+      durationSecs: predDuration,
+    }
+  }
+
+  async function onBuildSubmit(event: SubmitEvent): Promise<void> {
+    event.preventDefault()
+    const input = buildInput()
+    if (!input) {
+      return
+    }
+    builderHint = null
+    const ok = editingDraft
+      ? await store.replaceDraftInteractionActivity(input)
+      : await store.createInteractionActivity(input)
+    if (ok) {
+      builderOpen = false
+      editingDraft = false
+      builderTitle = ''
+      builderPrompt = ''
+    }
+  }
+
+  async function onSaveTitlePrompt(): Promise<void> {
+    if (!editTitle.trim()) {
+      return
+    }
+    await store.updateInteractionActivity(editTitle.trim(), editPrompt.trim())
+  }
+
+  // Prediction reveal / correction selections
+  let revealCorrectId = $state('')
+  let correctionCorrectId = $state('')
+  $effect(() => {
+    if (activity?.status !== 'locked') {
+      revealCorrectId = ''
+    }
+    if (activity?.status !== 'revealed' && activity?.status !== 'ended') {
+      correctionCorrectId = ''
+    }
+  })
+
+  interface RevealedStat {
+    submitted: number
+    correct: number | null
+    tallies: { optionId: string, label: string, count: number }[]
+  }
+  let revealedHistory = $state<Record<string, RevealedStat>>({})
+
+  async function onLock(): Promise<void> {
+    await store.lockInteractionActivity()
+  }
+
+  async function onReveal(): Promise<void> {
+    const correct = activity?.kind === 'prediction' ? (revealCorrectId || null) : null
+    const ok = await store.revealInteractionActivity(correct)
+    if (ok) {
+      const current = store.interaction.primaryActivity
+      if (current?.kind === 'quiz' && current.status === 'revealed') {
+        const key = `${current.id}:${current.questionIndex ?? 0}`
+        revealedHistory = {
+          ...revealedHistory,
+          [key]: {
+            submitted: current.submittedCount,
+            correct: current.correctCount ?? null,
+            tallies: current.tallies.map(t => ({
+              optionId: t.optionId,
+              label: current.options.find(o => o.id === t.optionId)?.label ?? t.optionId,
+              count: t.count,
+            })),
+          },
+        }
+      }
+    }
+  }
+
+  async function onCorrectPrediction(): Promise<void> {
+    if (!correctionCorrectId) {
+      return
+    }
+    await store.correctInteractionPrediction(correctionCorrectId)
   }
 </script>
 
@@ -151,13 +502,13 @@
   <header class="interaction-head">
     <div>
       <p class="eyebrow">
-        第一階段・連線測試
+        問答・投票・預測
       </p>
       <h1 class="page-title">
         直播互動
       </h1>
       <p class="page-subtitle">
-        管理獨立於螢光棒的互動狀態，先以測試活動驗證觀眾連線、即時反應與共同目標。
+        管理獨立於螢光棒的互動狀態；問答、投票與預測由本機伺服器判定，排行榜只累積問答與預測分數。
       </p>
     </div>
     <StatusPill tone={statusTone} label={statusLabel} />
@@ -221,12 +572,12 @@
   </section>
 
   <div class="grid interaction-grid">
-    <section class="panel" aria-labelledby="test-activity-heading">
+    <section class="panel" aria-labelledby="activity-heading">
       <div class="panel-head">
-        <h2 id="test-activity-heading" class="panel-title">
-          測試活動
+        <h2 id="activity-heading" class="panel-title">
+          活動管理
         </h2>
-        <span class="panel-hint">目前只開放 Test 類型</span>
+        <span class="panel-hint">{kindLabel || '選擇模組建立活動'}</span>
       </div>
 
       {#if activity}
@@ -242,21 +593,87 @@
               {activity.prompt}
             </p>
           {/if}
+          {#if activity.kind === 'quiz'}
+            <p class="activity-meta-line">
+              {questionTypeLabel(activity.questionType)}
+              {#if activity.questionIndex !== undefined && activity.totalQuestions}
+                · 第 {activity.questionIndex + 1} / {activity.totalQuestions} 題
+              {/if}
+              {#if activity.singer}
+                · 歌手：{activity.singer}
+              {/if}
+            </p>
+          {/if}
+          {#if activity.kind === 'vote' && activity.status !== 'ended' && !activity.showLiveResults}
+            <p class="activity-meta-line">
+              即時結果已隱藏，觀眾端不會收到票數資料；結束投票後公布。
+            </p>
+          {/if}
           <dl class="metric-grid">
             <div>
               <dt>參與人數</dt>
               <dd>{snapshot.participantCount}</dd>
             </div>
             <div>
-              <dt>測試點擊數</dt>
-              <dd>{activity.testCount}</dd>
+              <dt>{activity.kind === 'test' ? '測試點擊數' : '已提交'}</dt>
+              <dd>{activity.kind === 'test' ? activity.testCount : activity.submittedCount}</dd>
             </div>
             <div>
               <dt>狀態版本</dt>
               <dd>#{snapshot.revision}</dd>
             </div>
           </dl>
+          {#if activity.status === 'open' && remainingSecs !== null}
+            <p class="countdown-line" aria-live="polite">
+              剩餘時間 {remainingSecs} 秒（以伺服器時間為準）
+            </p>
+          {/if}
+          {#if activity.status === 'revealed' && activity.correctCount !== undefined}
+            <p class="activity-meta-line">
+              答對 {activity.correctCount} 人
+              {#if activity.correctOptionId && activity.options.length > 0}
+                · 正確答案：{activity.options.find(o => o.id === activity.correctOptionId)?.label ?? activity.correctOptionId}
+              {:else if activity.correctText}
+                · 正確答案：{activity.correctText}
+              {/if}
+            </p>
+          {/if}
         </div>
+
+        {#if (activity.kind === 'vote' || activity.kind === 'prediction' || (activity.kind === 'quiz' && activity.questionType === 'single')) && activity.options.length > 0}
+          <div class="result-bars" aria-label="目前結果">
+            {#each activity.options as opt (opt.id)}
+              <div class="result-row">
+                <span class="result-label">
+                  {opt.label}
+                  {#if activity.status === 'revealed' && activity.correctOptionId === opt.id}
+                    <span class="correct-mark">正確</span>
+                  {/if}
+                </span>
+                <span class="result-track" aria-hidden="true">
+                  <span class="result-fill" style={`width: ${tallyPercent(opt.id)}%`}></span>
+                </span>
+                <strong class="result-count">{tallyCount(opt.id)}</strong>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        {#if Object.keys(revealedHistory).length > 0}
+          <div class="history-block">
+            <p class="field-label">
+              問答歷題結果
+            </p>
+            {#each Object.entries(revealedHistory).filter(([key]) => key.startsWith(`${activity.id}:`)) as [key, stat] (key)}
+              <p class="activity-meta-line">
+                第 {Number(key.split(':')[1]) + 1} 題：提交 {stat.submitted} 份
+                {#if stat.correct !== null}
+                  · 答對 {stat.correct} 人
+                {/if}
+              </p>
+            {/each}
+          </div>
+        {/if}
 
         {#if activity.status !== 'ended'}
           <div class="edit-form">
@@ -264,76 +681,426 @@
               <span class="field-label">標題</span>
               <input
                 class="text-input" type="text" maxlength="80" bind:value={editTitle}
-                disabled={store.interactionBusy}
+                disabled={busy}
               />
             </label>
             <label class="field">
-              <span class="field-label">說明文字</span>
+              <span class="field-label">{activity.kind === 'quiz' ? '目前題目' : '說明文字'}</span>
               <input
                 class="text-input" type="text" maxlength="240" bind:value={editPrompt}
-                placeholder="選填，最多 240 字" disabled={store.interactionBusy}
+                placeholder="選填，最多 240 字" disabled={busy}
               />
             </label>
             <div class="form-actions">
               <button
                 class="btn sm" type="button"
-                disabled={store.interactionBusy || !canOperate || !editTitle.trim()}
-                onclick={() => void onSave()}
+                disabled={busy || !canOperate || !editTitle.trim()}
+                onclick={() => void onSaveTitlePrompt()}
               >
                 儲存變更
               </button>
+
               {#if activity.status === 'draft'}
                 <button
+                  class="btn sm" type="button"
+                  disabled={busy || !canOperate}
+                  onclick={() => loadBuilderFromActivity(activity)}
+                >
+                  修改題目設定
+                </button>
+                <button
                   class="btn primary sm" type="button"
-                  disabled={store.interactionBusy || !canOperate}
-                  onclick={() => activity && void startActivity(activity.id)}
+                  disabled={busy || !canOperate}
+                  onclick={() => void store.startInteractionActivity(activity.id)}
                 >
                   開始活動
                 </button>
-              {:else}
                 <button
                   class="btn danger sm" type="button"
-                  disabled={store.interactionBusy || !canOperate}
-                  onclick={() => void endActivity()}
+                  disabled={busy || !canOperate}
+                  onclick={() => void store.endInteractionActivity()}
+                >
+                  放棄草稿
+                </button>
+              {:else if activity.status === 'open'}
+                {#if activity.kind === 'quiz' || activity.kind === 'prediction'}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void onLock()}
+                  >
+                    {activity.kind === 'quiz' ? '鎖定答案' : '鎖定預測'}
+                  </button>
+                {/if}
+                <button
+                  class="btn danger sm" type="button"
+                  disabled={busy || !canOperate}
+                  onclick={() => void store.endInteractionActivity()}
+                >
+                  {activity.kind === 'vote' ? '結束投票' : '結束活動'}
+                </button>
+              {:else if activity.status === 'locked'}
+                {#if activity.kind === 'prediction'}
+                  <label class="field inline-field">
+                    <span class="field-label">正確選項</span>
+                    <select class="text-input select-input" bind:value={revealCorrectId} disabled={busy}>
+                      <option value="">請選擇</option>
+                      {#each activity.options as opt (opt.id)}
+                        <option value={opt.id}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+                <button
+                  class="btn primary sm" type="button"
+                  disabled={busy || !canOperate || (activity.kind === 'prediction' && !revealCorrectId)}
+                  onclick={() => void onReveal()}
+                >
+                  {activity.kind === 'prediction' ? '揭曉並計分' : '揭曉答案'}
+                </button>
+                <button
+                  class="btn danger sm" type="button"
+                  disabled={busy || !canOperate}
+                  onclick={() => void store.endInteractionActivity()}
+                >
+                  結束活動
+                </button>
+              {:else if activity.status === 'revealed'}
+                {#if activity.kind === 'quiz' && activity.questionIndex !== undefined && activity.totalQuestions && activity.questionIndex + 1 < activity.totalQuestions}
+                  <button
+                    class="btn primary sm" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void store.nextInteractionQuestion()}
+                  >
+                    下一題
+                  </button>
+                {/if}
+                {#if activity.kind === 'prediction'}
+                  <label class="field inline-field">
+                    <span class="field-label">修正為</span>
+                    <select class="text-input select-input" bind:value={correctionCorrectId} disabled={busy}>
+                      <option value="">請選擇</option>
+                      {#each activity.options as opt (opt.id)}
+                        <option value={opt.id}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <button
+                    class="btn sm" type="button"
+                    disabled={busy || !canOperate || !correctionCorrectId || correctionCorrectId === activity.correctOptionId}
+                    onclick={() => void onCorrectPrediction()}
+                  >
+                    修正結果並重新計分
+                  </button>
+                {/if}
+                <button
+                  class="btn danger sm" type="button"
+                  disabled={busy || !canOperate}
+                  onclick={() => void store.endInteractionActivity()}
                 >
                   結束活動
                 </button>
               {/if}
             </div>
+            {#if activity.kind === 'prediction' && activity.status === 'revealed'}
+              <p class="form-hint">
+                結果揭曉後只能用上方「修正結果」更動，分數會依新結果重新計算。
+              </p>
+            {/if}
           </div>
         {:else}
           <p class="ended-note">
-            此活動已結束且無法重新開始或更新；建立新的測試活動即可重新開始。
+            此活動已結束且無法重新開始或更新；建立新活動即可重新進行。已揭曉的問答與預測分數已累積到排行榜。
           </p>
+          {#if activity.kind === 'prediction' && activity.revealedAt}
+            <div class="form-actions correction-ended">
+              <label class="field inline-field">
+                <span class="field-label">修正為</span>
+                <select class="text-input select-input" bind:value={correctionCorrectId} disabled={busy}>
+                  <option value="">請選擇</option>
+                  {#each activity.options as opt (opt.id)}
+                    <option value={opt.id}>{opt.label}</option>
+                  {/each}
+                </select>
+              </label>
+              <button
+                class="btn sm" type="button"
+                disabled={busy || !canOperate || !correctionCorrectId || correctionCorrectId === activity.correctOptionId}
+                onclick={() => void onCorrectPrediction()}
+              >
+                修正結果並重新計分
+              </button>
+            </div>
+          {/if}
         {/if}
       {:else}
         <p class="empty-text">
-          還沒有測試活動。建立後即可在觀眾頁測試連線與即時狀態同步。
+          還沒有活動。選擇下方模組建立問答、投票或預測，開始後觀眾頁會同步顯示正在進行的操作。
         </p>
       {/if}
 
-      {#if !activity || activity.status === 'ended'}
-        <form class="create-form" onsubmit={onCreate}>
+      {#if (!activity || activity.status === 'ended') && !builderOpen}
+        <div class="module-entry">
+          <p class="field-label">
+            建立活動
+          </p>
+          <div class="form-actions" role="group" aria-label="選擇活動類型">
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('quiz'); builderOpen = true }}>
+              問答／猜歌
+            </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('vote'); builderOpen = true }}>
+              投票
+            </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('prediction'); builderOpen = true }}>
+              預測
+            </button>
+            <button class="btn sm" type="button" onclick={() => { resetBuilderFor('test'); builderOpen = true }}>
+              連線測試
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if builderOpen && (!activity || activity.status === 'ended' || activity.status === 'draft')}
+        <form class="create-form builder-form" onsubmit={onBuildSubmit} aria-labelledby="builder-heading">
+          <div class="panel-head builder-head">
+            <h3 id="builder-heading" class="panel-title builder-title">
+              {editingDraft ? '修改題目設定' : '建立活動'}
+            </h3>
+            <div class="module-tabs" role="tablist" aria-label="活動類型">
+              {#each (['quiz', 'vote', 'prediction', 'test'] as ModuleKind[]) as kind (kind)}
+                <button
+                  class="module-tab" type="button" role="tab"
+                  aria-selected={moduleKind === kind}
+                  class:active={moduleKind === kind}
+                  disabled={busy}
+                  onclick={() => resetBuilderFor(kind)}
+                >
+                  {kind === 'quiz' ? '問答' : kind === 'vote' ? '投票' : kind === 'prediction' ? '預測' : '測試'}
+                </button>
+              {/each}
+            </div>
+          </div>
+
           <label class="field">
-            <span class="field-label">新活動標題</span>
+            <span class="field-label">活動標題</span>
             <input
-              class="text-input" type="text" maxlength="80" bind:value={title}
-              placeholder="例如：直播互動連線測試" disabled={store.interactionBusy}
+              class="text-input" type="text" maxlength="80" bind:value={builderTitle}
+              placeholder={moduleKind === 'quiz' ? '例如：期末考' : moduleKind === 'vote' ? '例如：今晚唱哪首' : moduleKind === 'prediction' ? '例如：今晚會唱晴天嗎' : '例如：直播互動連線測試'}
+              disabled={busy}
             />
           </label>
           <label class="field">
-            <span class="field-label">說明文字</span>
+            <span class="field-label">說明文字（選填）</span>
             <input
-              class="text-input" type="text" maxlength="240" bind:value={prompt}
-              placeholder="選填，最多 240 字" disabled={store.interactionBusy}
+              class="text-input" type="text" maxlength="240" bind:value={builderPrompt}
+              placeholder="最多 240 字" disabled={busy}
             />
           </label>
+          {#if moduleKind !== 'test'}
+            <label class="check-field">
+              <input type="checkbox" bind:checked={builderAllowChange} disabled={busy} />
+              <span>允許觀眾修改已提交的作答（鎖定或結束後不可修改）</span>
+            </label>
+          {/if}
+
+          {#if moduleKind === 'quiz'}
+            {#each quizQuestions as question, qi (qi)}
+              <fieldset class="question-box">
+                <legend>第 {qi + 1} 題</legend>
+                <div class="question-row">
+                  <label class="field grow">
+                    <span class="field-label">題型</span>
+                    <select class="text-input select-input" bind:value={question.questionType} disabled={busy}>
+                      <option value="single">單選題</option>
+                      <option value="true-false">是非題</option>
+                      <option value="short-answer">簡答題</option>
+                      <option value="song">猜歌題</option>
+                    </select>
+                  </label>
+                  <label class="field duration-field">
+                    <span class="field-label">作答秒數（0 不限時）</span>
+                    <input class="text-input" type="number" min="0" max="3600" bind:value={question.durationSecs} disabled={busy} />
+                  </label>
+                  {#if quizQuestions.length > 1}
+                    <button
+                      class="btn sm danger ghost-remove" type="button" disabled={busy}
+                      onclick={() => { quizQuestions = quizQuestions.filter((_, i) => i !== qi) }}
+                    >
+                      移除本題
+                    </button>
+                  {/if}
+                </div>
+                <label class="field">
+                  <span class="field-label">題目</span>
+                  <input class="text-input" type="text" maxlength="240" bind:value={question.prompt} disabled={busy} />
+                </label>
+
+                {#if question.questionType === 'single'}
+                  <p class="field-label">
+                    選項（勾選正確答案）
+                  </p>
+                  {#each question.options as opt, oi (opt.id)}
+                    <div class="option-row">
+                      <input
+                        type="radio" name={`correct-${qi}`} value={opt.id}
+                        bind:group={question.correctOptionId} disabled={busy}
+                        aria-label={`第 ${oi + 1} 項為正確答案`}
+                      />
+                      <input
+                        class="text-input grow" type="text" maxlength="80" bind:value={opt.label}
+                        placeholder={`選項 ${oi + 1}`} disabled={busy}
+                      />
+                      {#if question.options.length > 2}
+                        <button
+                          class="btn sm ghost-remove" type="button" disabled={busy}
+                          onclick={() => {
+                            const removed = question.options[oi]
+                            question.options = question.options.filter((_, i) => i !== oi)
+                            if (question.correctOptionId === removed.id) {
+                              question.correctOptionId = ''
+                            }
+                          }}
+                        >
+                          移除
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                  {#if question.options.length < 12}
+                    <button class="btn sm" type="button" disabled={busy} onclick={() => { question.options = [...question.options, blankOption()] }}>
+                      新增選項
+                    </button>
+                  {/if}
+                {:else if question.questionType === 'true-false'}
+                  <label class="field">
+                    <span class="field-label">正確答案</span>
+                    <select class="text-input select-input" bind:value={question.correctOptionId} disabled={busy}>
+                      <option value="">請選擇</option>
+                      <option value="true">是</option>
+                      <option value="false">否</option>
+                    </select>
+                  </label>
+                {:else if question.questionType === 'song'}
+                  <div class="question-row">
+                    <label class="field grow">
+                      <span class="field-label">歌手（顯示給觀眾）</span>
+                      <input class="text-input" type="text" maxlength="80" bind:value={question.singer} disabled={busy} />
+                    </label>
+                    <label class="field grow">
+                      <span class="field-label">歌曲名稱（主持人專用，揭曉前觀眾看不到）</span>
+                      <input class="text-input" type="text" maxlength="80" bind:value={question.songTitle} disabled={busy} />
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span class="field-label">可接受答案（每行一個）</span>
+                    <textarea class="text-input text-area" rows="3" bind:value={question.acceptedText} disabled={busy}></textarea>
+                  </label>
+                {:else}
+                  <label class="field">
+                    <span class="field-label">可接受答案（每行一個）</span>
+                    <textarea class="text-input text-area" rows="3" bind:value={question.acceptedText} disabled={busy}></textarea>
+                  </label>
+                {/if}
+              </fieldset>
+            {/each}
+            {#if quizQuestions.length < 20}
+              <button
+                class="btn sm" type="button" disabled={busy}
+                onclick={() => { quizQuestions = [...quizQuestions, blankQuestion()] }}
+              >
+                新增題目
+              </button>
+            {/if}
+            <p class="form-hint">
+              簡答與猜歌以正規化後完全一致判定（前後空白、大小寫與 Unicode 形式會被正規化，不做模糊比對）。
+            </p>
+          {:else if moduleKind === 'vote'}
+            <p class="field-label">
+              選項
+            </p>
+            {#each voteOptions as opt, oi (opt.id)}
+              <div class="option-row">
+                <input class="text-input grow" type="text" maxlength="80" bind:value={opt.label} placeholder={`選項 ${oi + 1}`} disabled={busy} />
+                {#if voteOptions.length > 2}
+                  <button class="btn sm ghost-remove" type="button" disabled={busy} onclick={() => { voteOptions = voteOptions.filter((_, i) => i !== oi) }}>
+                    移除
+                  </button>
+                {/if}
+              </div>
+            {/each}
+            {#if voteOptions.length < 12}
+              <button class="btn sm" type="button" disabled={busy} onclick={() => { voteOptions = [...voteOptions, blankOption()] }}>
+                新增選項
+              </button>
+            {/if}
+            <fieldset class="inline-options">
+              <legend>投票方式</legend>
+              <label class="check-field">
+                <input type="radio" name="vote-selection" value="single" bind:group={voteSelection} disabled={busy} />
+                <span>單選</span>
+              </label>
+              <label class="check-field">
+                <input type="radio" name="vote-selection" value="multiple" bind:group={voteSelection} disabled={busy} />
+                <span>多選</span>
+              </label>
+            </fieldset>
+            <div class="question-row">
+              <label class="field duration-field">
+                <span class="field-label">投票秒數（0 由主持人手動結束）</span>
+                <input class="text-input" type="number" min="0" max="3600" bind:value={voteDuration} disabled={busy} />
+              </label>
+              <label class="check-field align-end">
+                <input type="checkbox" bind:checked={voteShowLive} disabled={busy} />
+                <span>公開即時結果</span>
+              </label>
+            </div>
+            <p class="form-hint">
+              未公開即時結果時，觀眾收到的資料不會包含票數；投票不計入個人排行榜。
+            </p>
+          {:else if moduleKind === 'prediction'}
+            <p class="field-label">
+              預測選項
+            </p>
+            {#each predOptions as opt, oi (opt.id)}
+              <div class="option-row">
+                <input class="text-input grow" type="text" maxlength="80" bind:value={opt.label} placeholder={`選項 ${oi + 1}`} disabled={busy} />
+                {#if predOptions.length > 2}
+                  <button class="btn sm ghost-remove" type="button" disabled={busy} onclick={() => { predOptions = predOptions.filter((_, i) => i !== oi) }}>
+                    移除
+                  </button>
+                {/if}
+              </div>
+            {/each}
+            {#if predOptions.length < 12}
+              <button class="btn sm" type="button" disabled={busy} onclick={() => { predOptions = [...predOptions, blankOption()] }}>
+                新增選項
+              </button>
+            {/if}
+            <label class="field duration-field">
+              <span class="field-label">自動鎖定秒數（0 由主持人手動鎖定）</span>
+              <input class="text-input" type="number" min="0" max="3600" bind:value={predDuration} disabled={busy} />
+            </label>
+            <p class="form-hint">
+              預測不涉及投注或分數下注；答對者每題獲得固定分數，計入排行榜。
+            </p>
+          {/if}
+
+          {#if builderHint}
+            <p class="builder-error" role="alert">{builderHint}</p>
+          {/if}
           <div class="form-actions">
             <button
               class="btn primary sm" type="submit"
-              disabled={store.interactionBusy || !canOperate || !title.trim()}
+              disabled={busy || !canOperate || !builderTitle.trim()}
             >
-              建立測試活動
+              {editingDraft ? '儲存設定' : '建立活動'}
+            </button>
+            <button
+              class="btn sm" type="button" disabled={busy}
+              onclick={() => { builderOpen = false; editingDraft = false; builderHint = null }}
+            >
+              取消
             </button>
             {#if !store.serviceRunning}
               <span class="form-hint">需先啟動直播服務</span>
@@ -383,7 +1150,7 @@
         </div>
         {#if snapshot.leaderboard.length === 0}
           <p class="empty-text">
-            尚無分數。觀眾加入並參與後，分數會顯示在這裡。
+            尚無分數。觀眾答對問答或預測後，分數會顯示在這裡。
           </p>
         {:else}
           <ol class="leaderboard-list">
@@ -416,7 +1183,7 @@
       </div>
     </div>
     <p class="obs-hint">
-      在 OBS 新增「瀏覽器」來源並貼上網址，背景保持透明；此圖層只接收本機服務的互動狀態。
+      在 OBS 新增「瀏覽器」來源並貼上網址，背景保持透明；此圖層只接收本機服務的互動狀態，隱藏票數與未揭曉答案不會出現在圖層上。
     </p>
   </section>
 </div>
@@ -505,6 +1272,18 @@
     line-height: 1.65;
   }
 
+  .activity-meta-line {
+    color: var(--muted);
+    font-size: var(--fs-xs);
+    line-height: 1.6;
+  }
+
+  .countdown-line {
+    color: var(--text-soft);
+    font-size: var(--fs-sm);
+    font-weight: 650;
+  }
+
   .metric-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -549,6 +1328,15 @@
     gap: 5px;
   }
 
+  .field.grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .inline-field {
+    flex: 1 1 180px;
+  }
+
   .field-label {
     color: var(--text-soft);
     font-size: var(--fs-xs);
@@ -571,6 +1359,17 @@
     color: var(--disabled-ink);
   }
 
+  .text-area {
+    height: auto;
+    min-height: 64px;
+    padding-block: 8px;
+    resize: vertical;
+  }
+
+  .select-input {
+    appearance: auto;
+  }
+
   .form-actions {
     display: flex;
     flex-wrap: wrap;
@@ -578,9 +1377,14 @@
     gap: 8px;
   }
 
+  .form-actions.correction-ended {
+    margin-top: 10px;
+  }
+
   .form-hint {
     color: var(--muted);
     font-size: var(--fs-xs);
+    line-height: 1.6;
   }
 
   .ended-note {
@@ -726,6 +1530,192 @@
     color: var(--muted);
     font-size: var(--fs-xs);
     line-height: 1.6;
+  }
+
+  .module-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+
+  .builder-head {
+    align-items: center;
+  }
+
+  .builder-title {
+    font-size: var(--fs-base);
+  }
+
+  .module-tabs {
+    display: flex;
+    gap: 4px;
+  }
+
+  .module-tab {
+    min-height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    color: var(--text-soft);
+    font-size: var(--fs-sm);
+    font-weight: 650;
+    cursor: pointer;
+  }
+
+  .module-tab.active {
+    border-color: var(--accent-strong);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+  }
+
+  .module-tab:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .question-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .question-box legend {
+    padding: 0 4px;
+    color: var(--text-soft);
+    font-size: var(--fs-sm);
+    font-weight: 700;
+  }
+
+  .question-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .duration-field {
+    flex: 0 1 190px;
+  }
+
+  .ghost-remove {
+    flex: none;
+  }
+
+  .option-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .option-row .grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .check-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-soft);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+  }
+
+  .check-field.align-end {
+    padding-bottom: 8px;
+  }
+
+  .inline-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .inline-options legend {
+    color: var(--text-soft);
+    font-size: var(--fs-xs);
+    font-weight: 650;
+    margin-bottom: 4px;
+  }
+
+  .builder-error {
+    color: var(--danger, #b42318);
+    font-size: var(--fs-xs);
+    font-weight: 650;
+  }
+
+  .result-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+
+  .result-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--fs-sm);
+  }
+
+  .result-label {
+    flex: 0 0 120px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-soft);
+  }
+
+  .correct-mark {
+    margin-inline-start: 6px;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+  }
+
+  .result-track {
+    flex: 1;
+    height: 8px;
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--surface-3);
+  }
+
+  .result-fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.25s ease;
+  }
+
+  .result-count {
+    flex: none;
+    min-width: 28px;
+    text-align: end;
+  }
+
+  .history-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 12px;
   }
 
   @media (max-width: 900px) {

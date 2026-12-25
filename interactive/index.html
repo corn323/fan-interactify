@@ -58,6 +58,26 @@
         等待直播主建立活動
       </p>
       <p id="activity-prompt" class="activity-prompt" hidden></p>
+      <p id="activity-question-meta" class="meta" hidden></p>
+      <form id="activity-form" hidden>
+        <fieldset id="choice-fieldset" class="choice-fieldset">
+          <legend id="choice-legend" class="choice-legend">請選擇</legend>
+          <div id="choice-options" class="choice-options"></div>
+        </fieldset>
+        <div id="text-answer-row" class="text-answer-row" hidden>
+          <label for="text-answer">你的答案</label>
+          <input
+            id="text-answer" class="text-answer-input" type="text" maxlength="120"
+            autocomplete="off" enterkeyhint="send" placeholder="輸入答案"
+          >
+        </div>
+        <button id="activity-submit" class="primary-button action-button" type="submit">
+          送出
+        </button>
+      </form>
+      <p id="my-submission" class="my-submission" hidden></p>
+      <p id="revealed-result" class="revealed-result" hidden></p>
+      <ol id="activity-results" class="activity-results" hidden></ol>
       <button id="test-button" class="primary-button action-button" type="button" hidden>
         送出測試
       </button>
@@ -134,7 +154,7 @@
     </section>
 
     <footer class="footer">
-      第一階段・連線測試。目前提供測試活動、即時反應與共同目標。
+      目前提供問答／猜歌、投票、預測、即時反應與共同目標；操作是否開放以伺服器狀態為準。
     </footer>
   </main>
   <script src="./interactive.js"></script>

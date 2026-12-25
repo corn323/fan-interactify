@@ -123,7 +123,9 @@ class AppStore {
           applyTheme(theme)
         }),
         bridge.onInteractionSnapshot(snapshot => {
-          this.interaction = snapshot
+          if (isAcceptableRevision(this.interaction.revision, snapshot.revision)) {
+            this.interaction = snapshot
+          }
         }),
       ])
       bridge.onMaximizedChange(value => {
@@ -173,7 +175,9 @@ class AppStore {
   async refreshInteraction(): Promise<void> {
     try {
       const next = await bridge.interactionGetState()
-      this.interaction = next.snapshot
+      if (isAcceptableRevision(this.interaction.revision, next.snapshot.revision)) {
+        this.interaction = next.snapshot
+      }
       this.state = { ...this.state, interactionJoinUrl: next.joinUrl }
     }
     catch {
@@ -219,6 +223,36 @@ class AppStore {
   async endInteractionActivity(): Promise<boolean> {
     return this.#runInteraction(async () => {
       await bridge.interactionEndActivity()
+    })
+  }
+
+  async replaceDraftInteractionActivity(input: InteractionActivityInput): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionReplaceDraftActivity(input)
+    })
+  }
+
+  async lockInteractionActivity(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionLockActivity()
+    })
+  }
+
+  async revealInteractionActivity(correctOptionId: string | null): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionRevealActivity(correctOptionId)
+    })
+  }
+
+  async nextInteractionQuestion(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionNextQuestion()
+    })
+  }
+
+  async correctInteractionPrediction(correctOptionId: string): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionCorrectPrediction(correctOptionId)
     })
   }
 
@@ -441,6 +475,13 @@ class AppStore {
       window.open(url, '_blank', 'noopener,noreferrer')
     }
   }
+}
+
+// Snapshot revisions are monotonic within a live session; revision 0 is
+// the session-reset marker and is always accepted. Delayed/duplicate
+// frames with an older revision must never regress fresher state.
+function isAcceptableRevision(current: number, next: number): boolean {
+  return next === 0 || next >= current
 }
 
 function resolveDark(theme: ThemeMode): boolean {

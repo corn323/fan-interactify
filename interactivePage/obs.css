@@ -206,6 +206,63 @@ ol {
   font-size: 13px;
 }
 
+.obs-activity-results {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.obs-activity-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+}
+
+.obs-activity-result-label {
+  flex: 0 0 150px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-soft);
+}
+
+.obs-activity-result-track {
+  flex: 1;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.obs-activity-result-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.obs-activity-result.correct .obs-activity-result-fill {
+  background: #8fd1a2;
+}
+
+.obs-activity-result-count {
+  flex: none;
+  min-width: 34px;
+  text-align: end;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-activity-correct {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .obs-reactions {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

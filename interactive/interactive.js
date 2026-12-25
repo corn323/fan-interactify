@@ -5,6 +5,7 @@
   const QUICK_TOKEN_KEY = 'fan-interactify-interactive-quick'
   const VPS_SESSION_KEY = 'fan-interactify-interactive-session'
   const CLIENT_KEY_PREFIX = 'fan-interactify-interactive-client:'
+  const PARTICIPANT_KEY_PREFIX = 'fan-interactify-interactive-participant:'
   const NICKNAME_KEY = 'fan-interactify-interactive-nickname'
   const NICKNAME_MAX_CHARS = 24
 
@@ -20,6 +21,17 @@
   const activityEmpty = document.getElementById('activity-empty')
   const activityMeta = document.getElementById('activity-meta')
   const testButton = document.getElementById('test-button')
+  const questionMeta = document.getElementById('activity-question-meta')
+  const activityForm = document.getElementById('activity-form')
+  const choiceFieldset = document.getElementById('choice-fieldset')
+  const choiceLegend = document.getElementById('choice-legend')
+  const choiceOptionsEl = document.getElementById('choice-options')
+  const textAnswerRow = document.getElementById('text-answer-row')
+  const textAnswerInput = document.getElementById('text-answer')
+  const activitySubmit = document.getElementById('activity-submit')
+  const mySubmissionEl = document.getElementById('my-submission')
+  const revealedResultEl = document.getElementById('revealed-result')
+  const activityResultsEl = document.getElementById('activity-results')
   const participantCountEl = document.getElementById('participant-count')
   const leaderboardEl = document.getElementById('leaderboard')
   const leaderboardEmpty = document.getElementById('leaderboard-empty')
@@ -146,6 +158,12 @@
     signalHosts: [],
     hostIndex: 0,
     requestCounter: 0,
+    revision: 0,
+    viewer: null,
+    viewerKey: null,
+    formKey: null,
+    selectedOptionIds: new Set(),
+    pendingSubmit: false,
     snapshot: {
       protocolVersion: PROTOCOL_VERSION,
       revision: 0,
@@ -160,6 +178,15 @@
 
   function clientStorageKey() {
     return `${CLIENT_KEY_PREFIX}${state.sessionId}`
+  }
+
+  function participantStorageKey() {
+    return `${PARTICIPANT_KEY_PREFIX}${state.sessionId || 'quick'}`
+  }
+
+  function storedParticipantId() {
+    const raw = storageGet(participantStorageKey())
+    return typeof raw === 'string' && /^[0-9a-f]{24}$/.test(raw) ? raw : null
   }
 
   function hostFromUrl(raw) {
@@ -272,7 +299,9 @@
   function buildWebSocketUrl() {
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
     if (state.mode === 'quick') {
-      return `${scheme}://${window.location.host}/interaction/ws?t=${encodeURIComponent(state.joinToken)}`
+      const base = `${scheme}://${window.location.host}/interaction/ws?t=${encodeURIComponent(state.joinToken)}`
+      const pid = storedParticipantId()
+      return pid ? `${base}&pid=${encodeURIComponent(pid)}` : base
     }
     const hosts = state.signalHosts.length > 0 ? state.signalHosts : [window.location.host]
     const host = hosts[state.hostIndex % hosts.length]
@@ -492,6 +521,7 @@
       return
     }
     state.participantId = message.participantId
+    storageSet(participantStorageKey(), message.participantId)
     state.joined = true
     state.attempts = 0
     state.reconnectDelay = 800
@@ -503,7 +533,16 @@
     syncButtons()
   }
 
+  function activityKeyOf(activity) {
+    if (!activity || typeof activity.id !== 'string') {
+      return null
+    }
+    const index = typeof activity.questionIndex === 'number' ? activity.questionIndex : ''
+    return `${activity.id}:${index}`
+  }
+
   function onRejected(message) {
+    state.pendingSubmit = false
     let text = typeof message.message === 'string' ? message.message : ''
     if (!text) {
       switch (message.code) {
@@ -535,7 +574,27 @@
       showNotice('互動版本不相容，請重新整理頁面後再試。', 'error')
       return
     }
+    // Revisions are monotonic within a session; 0 is the reset marker.
+    // A delayed older frame must never regress fresher state.
+    if (snapshot.revision !== 0 && snapshot.revision < state.revision) {
+      return
+    }
+    state.revision = snapshot.revision
     state.snapshot = snapshot
+    const key = activityKeyOf(snapshot.primaryActivity)
+    if (snapshot.viewer && typeof snapshot.viewer === 'object') {
+      state.viewer = snapshot.viewer
+      state.viewerKey = key
+      if (snapshot.viewer.submitted) {
+        state.pendingSubmit = false
+      }
+    }
+    else if (state.viewerKey !== key) {
+      // Broadcast snapshots carry viewer: null (shared by design). Keep
+      // the last targeted personal state only for the same activity.
+      state.viewer = null
+      state.viewerKey = key
+    }
     render()
   }
 
@@ -576,14 +635,14 @@
   function sendAction(action) {
     if (!state.joined || !isSocketOpen()) {
       showNotice('尚未連線，請稍候再試。', 'error')
-      return
+      return false
     }
     let activityId = 'global'
-    if (action.kind === 'test') {
+    if (['test', 'choice', 'multi_choice', 'text'].includes(action.kind)) {
       const activity = state.snapshot.primaryActivity
       if (!activity || !activity.id) {
-        showNotice('目前沒有進行中的測試活動。', 'error')
-        return
+        showNotice('目前沒有進行中的活動。', 'error')
+        return false
       }
       activityId = activity.id
     }
@@ -596,6 +655,51 @@
     if (!sent) {
       showNotice('連線暫時中斷，請稍後再試。', 'error')
     }
+    return sent
+  }
+
+  function onActivitySubmit(event) {
+    event.preventDefault()
+    if (state.pendingSubmit) {
+      return
+    }
+    const activity = state.snapshot.primaryActivity
+    if (!activity || activity.status !== 'open') {
+      return
+    }
+    const isTextQuestion = activity.kind === 'quiz'
+      && (activity.questionType === 'short-answer' || activity.questionType === 'song')
+    let action = null
+    if (isTextQuestion) {
+      const text = textAnswerInput.value.trim()
+      if (!text) {
+        showNotice('請輸入答案。', 'error')
+        textAnswerInput.focus()
+        return
+      }
+      action = { kind: 'text', text }
+    }
+    else if (activity.kind === 'vote' && activity.selectionMode === 'multiple') {
+      if (state.selectedOptionIds.size === 0) {
+        showNotice('請至少選擇一個選項。', 'error')
+        return
+      }
+      action = { kind: 'multi_choice', optionIds: [...state.selectedOptionIds] }
+    }
+    else {
+      const [first] = [...state.selectedOptionIds]
+      if (!first) {
+        showNotice('請先選擇一個選項。', 'error')
+        return
+      }
+      action = { kind: 'choice', optionId: first }
+    }
+    state.pendingSubmit = true
+    const sent = sendAction(action)
+    if (!sent) {
+      state.pendingSubmit = false
+    }
+    renderActivity()
   }
 
   function updateIdentityHint() {
@@ -626,9 +730,172 @@
     }
   }
 
+  function currentViewer(activity) {
+    return state.viewerKey === activityKeyOf(activity) ? state.viewer : null
+  }
+
+  function normalizeClientAnswer(raw) {
+    const nfc = String(raw || '').normalize('NFC')
+    return nfc.replace(/\s+/g, ' ').trim().toLowerCase()
+  }
+
+  function localCorrect(activity, viewer) {
+    if (viewer && typeof viewer.correct === 'boolean') {
+      return viewer.correct
+    }
+    if (activity.kind === 'quiz' && (activity.questionType === 'single' || activity.questionType === 'true-false')) {
+      const picked = [...state.selectedOptionIds][0]
+      return Boolean(picked && activity.correctOptionId && picked === activity.correctOptionId)
+    }
+    if (activity.kind === 'quiz') {
+      const mine = normalizeClientAnswer(textAnswerInput.value)
+      if (!mine) {
+        return false
+      }
+      const accepted = Array.isArray(activity.acceptedAnswers) && activity.acceptedAnswers.length > 0
+        ? activity.acceptedAnswers
+        : activity.correctText
+          ? [activity.correctText]
+          : []
+      return accepted.some(text => normalizeClientAnswer(text) === mine)
+    }
+    if (activity.kind === 'prediction') {
+      const picked = [...state.selectedOptionIds][0]
+      return Boolean(picked && activity.correctOptionId && picked === activity.correctOptionId)
+    }
+    return null
+  }
+
+  function optionLabel(activity, optionId) {
+    const found = (activity.options || []).find(opt => opt && opt.id === optionId)
+    return found ? String(found.label) : String(optionId || '')
+  }
+
+  function remainingSeconds(activity) {
+    if (activity.status !== 'open' || typeof activity.endsAt !== 'number') {
+      return null
+    }
+    return Math.max(0, Math.ceil((activity.endsAt - Date.now()) / 1000))
+  }
+
+  function questionMetaText(activity) {
+    const parts = []
+    if (activity.kind === 'quiz') {
+      const typeLabel = {
+        'single': '單選題',
+        'true-false': '是非題',
+        'short-answer': '簡答題',
+        'song': '猜歌題',
+      }[activity.questionType] || ''
+      if (typeLabel) parts.push(typeLabel)
+      if (typeof activity.questionIndex === 'number' && typeof activity.totalQuestions === 'number') {
+        parts.push(`第 ${activity.questionIndex + 1} / ${activity.totalQuestions} 題`)
+      }
+      if (activity.questionType === 'song' && activity.singer) {
+        parts.push(`歌手：${activity.singer}`)
+      }
+    }
+    else if (activity.kind === 'vote') {
+      parts.push(activity.selectionMode === 'multiple' ? '多選投票' : '單選投票')
+    }
+    else if (activity.kind === 'prediction') {
+      parts.push('預測')
+    }
+    const remaining = remainingSeconds(activity)
+    if (remaining !== null) {
+      parts.push(`剩餘 ${remaining} 秒`)
+    }
+    if ((activity.kind === 'quiz' || activity.kind === 'prediction') && typeof activity.submittedCount === 'number') {
+      parts.push(`已收到 ${activity.submittedCount} 份`)
+    }
+    return parts.join(' · ')
+  }
+
+  function buildChoiceOptions(activity, viewer, interactive) {
+    const multiple = activity.kind === 'vote' && activity.selectionMode === 'multiple'
+    choiceOptionsEl.textContent = ''
+    for (const opt of activity.options || []) {
+      if (!opt || typeof opt.id !== 'string') {
+        continue
+      }
+      const label = document.createElement('label')
+      label.className = 'choice-option'
+      const input = document.createElement('input')
+      input.type = multiple ? 'checkbox' : 'radio'
+      input.name = 'activity-choice'
+      input.value = opt.id
+      input.dataset.optionId = opt.id
+      input.checked = state.selectedOptionIds.has(opt.id)
+      input.disabled = !interactive
+      label.appendChild(input)
+      label.appendChild(document.createTextNode(String(opt.label || opt.id)))
+      choiceOptionsEl.appendChild(label)
+    }
+    // Prefill from the server viewer on a fresh form (e.g. reconnect).
+    if (viewer && state.selectedOptionIds.size === 0) {
+      const ids = Array.isArray(viewer.optionIds) && viewer.optionIds.length > 0
+        ? viewer.optionIds
+        : viewer.optionId
+          ? [viewer.optionId]
+          : []
+      for (const id of ids) {
+        state.selectedOptionIds.add(id)
+      }
+      for (const input of choiceOptionsEl.querySelectorAll('input')) {
+        input.checked = state.selectedOptionIds.has(input.dataset.optionId)
+      }
+    }
+  }
+
+  function renderActivityResults(activity) {
+    const tallies = Array.isArray(activity.tallies) ? activity.tallies : []
+    activityResultsEl.textContent = ''
+    activityResultsEl.hidden = tallies.length === 0
+    if (tallies.length === 0) {
+      return
+    }
+    const total = Number(activity.submittedCount) || 0
+    for (const tally of tallies) {
+      if (!tally || typeof tally.optionId !== 'string') {
+        continue
+      }
+      const count = Number(tally.count) || 0
+      const item = document.createElement('li')
+      item.className = activity.correctOptionId === tally.optionId
+        ? 'activity-result-item correct'
+        : 'activity-result-item'
+      const label = document.createElement('span')
+      label.className = 'activity-result-label'
+      label.textContent = optionLabel(activity, tally.optionId)
+      const track = document.createElement('span')
+      track.className = 'activity-result-track'
+      const fill = document.createElement('span')
+      fill.className = 'activity-result-fill'
+      fill.style.width = `${total > 0 ? Math.min(100, Math.round((count / total) * 100)) : 0}%`
+      track.appendChild(fill)
+      const countEl = document.createElement('strong')
+      countEl.className = 'activity-result-count'
+      countEl.textContent = String(count)
+      item.appendChild(label)
+      item.appendChild(track)
+      item.appendChild(countEl)
+      activityResultsEl.appendChild(item)
+    }
+  }
+
+  function hideActivityFormParts() {
+    activityForm.hidden = true
+    questionMeta.hidden = true
+    mySubmissionEl.hidden = true
+    revealedResultEl.hidden = true
+    activityResultsEl.hidden = true
+  }
+
   function renderActivity() {
     const activity = state.snapshot.primaryActivity
+    hideActivityFormParts()
     if (!activity) {
+      state.formKey = null
       activityBadge.textContent = '無活動'
       activityBadge.dataset.status = 'none'
       activityTitle.textContent = '等待直播主建立活動'
@@ -647,7 +914,11 @@
       ? '進行中'
       : activityStatus === 'draft'
         ? '尚未開始'
-        : '已結束'
+        : activityStatus === 'locked'
+          ? '已鎖定'
+          : activityStatus === 'revealed'
+            ? '已揭曉'
+            : '已結束'
     activityTitle.textContent = typeof activity.title === 'string' && activity.title
       ? activity.title
       : '未命名活動'
@@ -659,29 +930,150 @@
       activityPrompt.textContent = ''
       activityPrompt.hidden = true
     }
-    if (activity.kind !== 'test') {
-      testButton.hidden = true
-      activityEmpty.hidden = false
-      activityEmpty.textContent = '此活動類型尚未在目前階段開放，仍可使用即時反應與共同目標。'
-      activityMeta.hidden = true
-      activityMeta.textContent = ''
-      return
-    }
-    if (activityStatus === 'open') {
-      testButton.hidden = false
-      activityEmpty.hidden = true
-      activityEmpty.textContent = ''
-    }
-    else {
-      testButton.hidden = true
-      activityEmpty.hidden = false
+
+    if (activity.kind === 'test') {
+      testButton.hidden = activityStatus !== 'open'
+      activityEmpty.hidden = activityStatus === 'open'
       activityEmpty.textContent = activityStatus === 'draft'
         ? '活動尚未開始，請等待直播主開始。'
         : '活動已結束，感謝參與。'
+      const count = Number(activity.testCount) || 0
+      activityMeta.hidden = false
+      activityMeta.textContent = `已收到 ${count} 次測試`
+      return
     }
-    const count = Number(activity.testCount) || 0
-    activityMeta.hidden = false
-    activityMeta.textContent = `已收到 ${count} 次測試`
+
+    const viewer = currentViewer(activity)
+    const key = activityKeyOf(activity)
+    const freshForm = state.formKey !== key
+    if (freshForm) {
+      state.formKey = key
+      state.selectedOptionIds = new Set()
+      textAnswerInput.value = ''
+      state.pendingSubmit = false
+    }
+
+    const meta = questionMetaText(activity)
+    if (meta) {
+      questionMeta.textContent = meta
+      questionMeta.hidden = false
+    }
+
+    const isTextQuestion = activity.kind === 'quiz'
+      && (activity.questionType === 'short-answer' || activity.questionType === 'song')
+    const submitted = Boolean(viewer && viewer.submitted)
+    const canSubmitNow = activityStatus === 'open' && state.joined && isSocketOpen()
+    const inputsLocked = !canSubmitNow || (submitted && !activity.allowChange)
+
+    if (activityStatus === 'draft') {
+      activityForm.hidden = true
+      activityEmpty.hidden = false
+      activityEmpty.textContent = '活動尚未開始，請等待直播主開始。'
+      activityMeta.hidden = true
+      return
+    }
+
+    activityEmpty.hidden = true
+    activityMeta.hidden = true
+
+    // Form (hidden after vote ends; read-only in locked/revealed states).
+    const showForm = activityStatus !== 'ended' || activity.kind !== 'vote'
+    activityForm.hidden = !showForm
+    if (showForm) {
+      const optionsSignature = (activity.options || []).map(opt => opt && opt.id).join(',')
+      const signature = `${key}:${activityStatus}:${optionsSignature}:${isTextQuestion ? 'text' : 'choice'}`
+      if (state._formSignature !== signature) {
+        state._formSignature = signature
+        if (isTextQuestion) {
+          choiceFieldset.hidden = true
+          textAnswerRow.hidden = false
+        }
+        else {
+          choiceFieldset.hidden = false
+          textAnswerRow.hidden = true
+          choiceLegend.textContent = activity.kind === 'vote'
+            ? (activity.selectionMode === 'multiple' ? '可複選' : '請選擇一項')
+            : activity.kind === 'prediction'
+              ? '你的預測'
+              : '請選擇答案'
+          buildChoiceOptions(activity, viewer, !inputsLocked)
+        }
+      }
+      else if (!isTextQuestion) {
+        for (const input of choiceOptionsEl.querySelectorAll('input')) {
+          input.disabled = inputsLocked
+          if (document.activeElement !== input) {
+            input.checked = state.selectedOptionIds.has(input.dataset.optionId)
+          }
+        }
+      }
+      textAnswerInput.disabled = inputsLocked
+      activitySubmit.hidden = activityStatus !== 'open'
+      activitySubmit.textContent = submitted && activity.allowChange
+        ? '更新提交'
+        : activity.kind === 'vote'
+          ? '提交投票'
+          : activity.kind === 'prediction'
+            ? '提交預測'
+            : '提交答案'
+      activitySubmit.disabled = !canSubmitNow || inputsLocked || state.pendingSubmit
+    }
+
+    if (submitted) {
+      mySubmissionEl.hidden = false
+      if (activity.kind === 'vote' && activityStatus === 'ended') {
+        const ids = viewer && Array.isArray(viewer.optionIds) && viewer.optionIds.length > 0
+          ? viewer.optionIds
+          : viewer && viewer.optionId
+            ? [viewer.optionId]
+            : [...state.selectedOptionIds]
+        mySubmissionEl.textContent = ids.length > 0
+          ? `你投了：${ids.map(id => optionLabel(activity, id)).join('、')}`
+          : '你已投票。'
+      }
+      else if (isTextQuestion) {
+        mySubmissionEl.textContent = activityStatus === 'open' && activity.allowChange
+          ? '已提交答案，可以修改後重新送出。'
+          : '已提交答案。'
+      }
+      else {
+        mySubmissionEl.textContent = activityStatus === 'open' && activity.allowChange
+          ? '已提交，可以更改後重新送出。'
+          : '已提交。'
+      }
+    }
+    else if (activityStatus === 'locked') {
+      mySubmissionEl.hidden = false
+      mySubmissionEl.textContent = '作答已鎖定，等待揭曉。'
+    }
+
+    const revealedish = activityStatus === 'revealed' || (activityStatus === 'ended' && activity.revealedAt)
+    if (revealedish && activity.kind !== 'vote') {
+      const correct = localCorrect(activity, viewer)
+      revealedResultEl.hidden = false
+      if (typeof correct === 'boolean') {
+        revealedResultEl.dataset.correct = String(correct)
+      }
+      else {
+        delete revealedResultEl.dataset.correct
+      }
+      let correctText = ''
+      if (activity.correctOptionId) {
+        correctText = optionLabel(activity, activity.correctOptionId)
+      }
+      else if (activity.correctText) {
+        correctText = String(activity.correctText)
+      }
+      const points = viewer && typeof viewer.pointsEarned === 'number' ? viewer.pointsEarned : null
+      const parts = []
+      if (correctText) parts.push(`正確答案：${correctText}`)
+      if (correct === true) parts.push(points !== null && points > 0 ? `你答對了（+${points} 分）` : '你答對了')
+      else if (correct === false) parts.push('你答錯了')
+      if (typeof activity.correctCount === 'number') parts.push(`共 ${activity.correctCount} 人答對`)
+      revealedResultEl.textContent = parts.join('。') || '結果已揭曉。'
+    }
+
+    renderActivityResults(activity)
   }
 
   function renderLeaderboard() {
@@ -791,6 +1183,36 @@
         }
       })
     }
+    activityForm.addEventListener('submit', onActivitySubmit)
+    choiceOptionsEl.addEventListener('change', (event) => {
+      const input = event.target
+      const optionId = input && input.dataset ? input.dataset.optionId : null
+      if (!optionId) {
+        return
+      }
+      if (input.type === 'checkbox') {
+        if (input.checked) {
+          state.selectedOptionIds.add(optionId)
+        }
+        else {
+          state.selectedOptionIds.delete(optionId)
+        }
+      }
+      else {
+        state.selectedOptionIds.clear()
+        state.selectedOptionIds.add(optionId)
+      }
+    })
+    window.setInterval(() => {
+      const current = state.snapshot.primaryActivity
+      if (current && current.status === 'open') {
+        const text = questionMetaText(current)
+        if (text) {
+          questionMeta.textContent = text
+          questionMeta.hidden = false
+        }
+      }
+    }, 500)
     testButton.addEventListener('click', () => {
       const activity = state.snapshot.primaryActivity
       if (!activity || activity.kind !== 'test' || activity.status !== 'open') {

@@ -72,6 +72,32 @@ export async function interactionEndActivity(): Promise<InteractionActivityView>
   return invoke<InteractionActivityView>('interaction_end_activity')
 }
 
+export async function interactionReplaceDraftActivity(
+  input: InteractionActivityInput,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_replace_draft_activity', { input })
+}
+
+export async function interactionLockActivity(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_lock_activity')
+}
+
+export async function interactionRevealActivity(
+  correctOptionId: string | null,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_reveal_activity', { correctOptionId })
+}
+
+export async function interactionNextQuestion(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_next_question')
+}
+
+export async function interactionCorrectPrediction(
+  correctOptionId: string,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_correct_prediction', { correctOptionId })
+}
+
 export async function generateShortUrl(force = false): Promise<ShortUrlState> {
   return invoke<ShortUrlState>('generate_short_url', { force })
 }

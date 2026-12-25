@@ -378,11 +378,106 @@ impl AppService {
     pub fn interaction_end_activity(&self) -> Result<InteractionActivityView, InteractionError> {
         self.require_interaction_service()?;
         let snapshot = self.interaction.end_activity()?;
+        self.push_interaction_viewer_snapshots();
         snapshot.primary_activity.ok_or_else(|| InteractionError {
             code: InteractionErrorCode::Internal,
             message: "結束活動後找不到活動資料。".into(),
             activity_id: None,
         })
+    }
+
+    pub fn interaction_replace_draft_activity(
+        &self,
+        input: InteractionActivityInput,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.replace_draft_activity(input)?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "更新草稿後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_lock_activity(&self) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.lock_activity()?;
+        self.push_interaction_viewer_snapshots();
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "鎖定後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_reveal_activity(
+        &self,
+        correct_option_id: Option<&str>,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.reveal_activity(correct_option_id)?;
+        self.push_interaction_viewer_snapshots();
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "揭曉後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_next_question(&self) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.next_question()?;
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "切換題目後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    pub fn interaction_correct_prediction(
+        &self,
+        correct_option_id: &str,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.correct_prediction(correct_option_id)?;
+        self.push_interaction_viewer_snapshots();
+        snapshot.primary_activity.ok_or_else(|| InteractionError {
+            code: InteractionErrorCode::Internal,
+            message: "修正結果後找不到活動資料。".into(),
+            activity_id: None,
+        })
+    }
+
+    /// After a host transition that changes personal judging state
+    /// (reveal/correct/lock/end), push each submitted participant a
+    /// targeted snapshot carrying their own viewer block. The shared
+    /// broadcast snapshot deliberately carries `viewer: None`.
+    /// No-op in Quick mode (no VPS handle; Quick sockets re-derive their
+    /// personal snapshot from the manager on every broadcast tick).
+    fn push_interaction_viewer_snapshots(&self) {
+        let handle = self.vps_handle.lock().unwrap();
+        let Some(handle) = handle.as_ref() else {
+            return;
+        };
+        for participant_id in self.interaction.submitted_participant_ids() {
+            let snapshot = self.interaction.snapshot_for_participant(&participant_id);
+            handle.send_interaction_message(
+                participant_id,
+                InteractionHostMessage::Snapshot { snapshot },
+            );
+        }
+    }
+
+    fn send_interaction_viewer_snapshot(&self, participant_id: &str) {
+        let handle = self.vps_handle.lock().unwrap();
+        let Some(handle) = handle.as_ref() else {
+            return;
+        };
+        let snapshot = self.interaction.snapshot_for_participant(participant_id);
+        handle.send_interaction_message(
+            participant_id.to_string(),
+            InteractionHostMessage::Snapshot { snapshot },
+        );
     }
 
     fn emit_state(&self) {
@@ -753,8 +848,37 @@ impl AppService {
                 }
             }
         });
+        // Interaction deadline reaper: server-time expiry for
+        // quiz/vote/prediction activities (locks at the deadline, ends
+        // timed votes). Tied to the same graceful-shutdown watch and
+        // registered in server_tasks. The manager itself is authoritative
+        // even without this task (submit/host paths expire lazily); this
+        // task only makes the transition visible without new traffic.
+        let mut shutdown_rx_tick = shutdown_rx.clone();
+        let tick_svc: std::sync::Weak<Self> = Arc::downgrade(self);
+        let t5 = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown_rx_tick.changed() => {
+                        if changed.is_err() || *shutdown_rx_tick.borrow() {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {
+                        let Some(svc) = tick_svc.upgrade() else {
+                            break;
+                        };
+                        svc.interaction.tick_expire();
+                    }
+                }
+            }
+        });
         if self.shutting_down.load(Ordering::SeqCst) {
-            for t in [t1, t2, t3, t4] {
+            for t in [t1, t2, t3, t4, t5] {
                 t.abort();
                 let _ = t.await;
             }
@@ -773,7 +897,7 @@ impl AppService {
         // drained; if it is not, it is still stopped and awaited here.
         let old_tasks = {
             let mut guard = self.server_tasks.lock().unwrap();
-            std::mem::replace(&mut *guard, vec![t1, t2, t3, t4])
+            std::mem::replace(&mut *guard, vec![t1, t2, t3, t4, t5])
         };
         let old_shutdown = {
             let mut guard = self.server_shutdown.lock().unwrap();
@@ -1228,10 +1352,15 @@ impl AppService {
         *self.transport_pump_task.lock().unwrap() = Some(pump);
     }
 
-    fn push_interaction_snapshot(&self, snapshot: &InteractionSnapshot) {
+    fn push_interaction_snapshot(&self, _host_snapshot: &InteractionSnapshot) {
+        // The Relay caches and re-serves exactly what we broadcast, so
+        // only the audience-filtered snapshot may leave the host: the
+        // full host view (tallies, pre-reveal answers) must never reach
+        // audience clients through the Relay cache or broadcast.
+        let audience = self.interaction.snapshot_for_audience();
         let handle = self.vps_handle.lock().unwrap();
         if let Some(h) = handle.as_ref() {
-            h.publish_interaction_snapshot(snapshot.clone());
+            h.publish_interaction_snapshot(audience);
         }
     }
 
@@ -1314,13 +1443,26 @@ impl AppService {
                     } => (request_id.clone(), Some(activity_id.clone())),
                     InteractionClientMessage::Join { .. } => (String::new(), None),
                 };
-                if let Err(err) = self.interaction.handle_message(&client_id, &message) {
-                    self.send_interaction_rejection(
-                        &client_id,
-                        &request_id,
-                        activity_id.as_deref(),
-                        err,
-                    );
+                match self
+                    .interaction
+                    .handle_message_tracked(&client_id, &message)
+                {
+                    Ok(_) => {
+                        // Targeted personal snapshot: join restore,
+                        // successful submits and duplicate retries (lost
+                        // first response) all re-send this client's own
+                        // viewer state directly instead of relying on the
+                        // shared broadcast (which carries viewer: None).
+                        self.send_interaction_viewer_snapshot(&client_id);
+                    }
+                    Err(err) => {
+                        self.send_interaction_rejection(
+                            &client_id,
+                            &request_id,
+                            activity_id.as_deref(),
+                            err,
+                        );
+                    }
                 }
             }
             HostEvent::Audience {
@@ -1648,17 +1790,17 @@ mod tests {
         assert_eq!(task_count(), 0);
         let st = svc.start_service().await;
         assert_eq!(st.service.status, "running");
-        // 2 servers + snapshot keeper + TTL reaper.
-        assert_eq!(task_count(), 4);
+        // 2 servers + snapshot keeper + TTL reaper + interaction tick.
+        assert_eq!(task_count(), 5);
         let st = svc.start_service().await;
         assert_eq!(st.service.status, "running");
-        assert_eq!(task_count(), 4, "duplicate start spawns no second reaper");
+        assert_eq!(task_count(), 5, "duplicate start spawns no second reaper");
         let st = svc.stop_service().await;
         assert_eq!(st.service.status, "stopped");
         assert_eq!(task_count(), 0, "stop awaits the reaper task");
         let st = svc.start_service().await;
         assert_eq!(st.service.status, "running");
-        assert_eq!(task_count(), 4, "restart recreates one reaper");
+        assert_eq!(task_count(), 5, "restart recreates one reaper");
         let st = svc.stop_service().await;
         assert_eq!(st.service.status, "stopped");
         assert_eq!(task_count(), 0);
