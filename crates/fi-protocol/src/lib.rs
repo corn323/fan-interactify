@@ -58,6 +58,10 @@ pub const INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX: u64 = 25;
 pub const INTERACTION_RAFFLE_WINNERS_TOTAL_MAX: usize = 100;
 pub const INTERACTION_RAFFLE_EXCLUDED_MAX: usize = 100;
 pub const INTERACTION_ENTRY_ID_MAX_CHARS: usize = 32;
+/// Host-side pre-built activity queue bound (next-question queue). The
+/// queue itself is host-only state: audience/OBS snapshots never carry
+/// it (see `audience_filter` / Relay `sanitize_snapshot`).
+pub const INTERACTION_QUEUE_MAX: usize = 20;
 
 /// Display form of audience free text (word-cloud words, Q&A questions):
 /// Unicode NFC, trim, collapse internal whitespace runs to one space, drop
@@ -1044,10 +1048,18 @@ pub struct InteractionReactionCounts {
     pub laugh: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteractionGoal {
     pub current: u64,
     pub target: u64,
+    /// Optional host-set goal name shown to the audience and on OBS
+    /// (additive; v1 peers without the field see the unnamed default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional host-set explanation of how the audience contributes
+    /// (additive; absent means the audience UI supplies generic copy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl Default for InteractionGoal {
@@ -1055,6 +1067,8 @@ impl Default for InteractionGoal {
         Self {
             current: 0,
             target: INTERACTION_GOAL_DEFAULT_TARGET,
+            title: None,
+            description: None,
         }
     }
 }
@@ -1095,6 +1109,15 @@ pub struct InteractionSnapshot {
     pub blocked_participant_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<InteractionViewerState>,
+    /// Pre-built next activities (host view only; audience snapshots,
+    /// Relay cache/broadcast and OBS snapshots always carry an empty
+    /// list). Additive: v1 peers ignore the field.
+    #[serde(
+        rename = "queuedActivities",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub queued_activities: Vec<InteractionActivityView>,
 }
 
 impl Default for InteractionSnapshot {
@@ -1110,6 +1133,7 @@ impl Default for InteractionSnapshot {
             participant_count: 0,
             blocked_participant_ids: Vec::new(),
             viewer: None,
+            queued_activities: Vec::new(),
         }
     }
 }

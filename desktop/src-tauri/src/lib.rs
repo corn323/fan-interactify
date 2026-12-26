@@ -228,6 +228,45 @@ fn interaction_end_activity(app: tauri::AppHandle) -> Result<InteractionActivity
 }
 
 #[tauri::command]
+fn interaction_advance_activity(app: tauri::AppHandle) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_advance_activity()
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_end_all_activities(
+    app: tauri::AppHandle,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_end_all_activities()
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_remove_queued_activity(
+    app: tauri::AppHandle,
+    activity_id: String,
+) -> Result<InteractionActivityView, String> {
+    svc(&app)
+        .interaction_remove_queued_activity(&activity_id)
+        .map_err(interaction_err)
+}
+
+#[tauri::command]
+fn interaction_set_goal(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    description: Option<String>,
+    target: u64,
+) -> Result<Value, String> {
+    let snapshot = svc(&app)
+        .interaction_set_goal(title.as_deref(), description.as_deref(), target)
+        .map_err(interaction_err)?;
+    Ok(serde_json::to_value(snapshot).unwrap_or(Value::Null))
+}
+
+#[tauri::command]
 fn interaction_replace_draft_activity(
     app: tauri::AppHandle,
     input: InteractionActivityInput,
@@ -601,6 +640,10 @@ pub fn run() {
             interaction_update_activity,
             interaction_end_activity,
             interaction_replace_draft_activity,
+            interaction_advance_activity,
+            interaction_end_all_activities,
+            interaction_remove_queued_activity,
+            interaction_set_goal,
             interaction_lock_activity,
             interaction_reveal_activity,
             interaction_next_question,

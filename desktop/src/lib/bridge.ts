@@ -78,6 +78,28 @@ export async function interactionReplaceDraftActivity(
   return invoke<InteractionActivityView>('interaction_replace_draft_activity', { input })
 }
 
+export async function interactionAdvanceActivity(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_advance_activity')
+}
+
+export async function interactionEndAllActivities(): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_end_all_activities')
+}
+
+export async function interactionRemoveQueuedActivity(
+  activityId: string,
+): Promise<InteractionActivityView> {
+  return invoke<InteractionActivityView>('interaction_remove_queued_activity', { activityId })
+}
+
+export async function interactionSetGoal(
+  title: string | null,
+  description: string | null,
+  target: number,
+): Promise<InteractionSnapshot> {
+  return invoke<InteractionSnapshot>('interaction_set_goal', { title, description, target })
+}
+
 export async function interactionLockActivity(): Promise<InteractionActivityView> {
   return invoke<InteractionActivityView>('interaction_lock_activity')
 }

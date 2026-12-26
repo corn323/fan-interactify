@@ -22,6 +22,7 @@ use fi_protocol::{
     INTERACTION_GOAL_MAX_STEP, INTERACTION_NICKNAME_MAX_CHARS, INTERACTION_OPTIONS_MAX,
     INTERACTION_OPTION_ID_MAX_CHARS, INTERACTION_OPTION_LABEL_MAX_CHARS,
     INTERACTION_PARTICIPANTS_MAX, INTERACTION_PROMPT_MAX_CHARS, INTERACTION_PROTOCOL_VERSION,
+    INTERACTION_QUEUE_MAX,
     INTERACTION_QA_AUDIENCE_QUESTIONS_MAX, INTERACTION_QA_QUESTIONS_MAX,
     INTERACTION_QA_TEXT_MAX_CHARS, INTERACTION_QUIZ_QUESTIONS_MAX, INTERACTION_RAFFLE_EXCLUDED_MAX,
     INTERACTION_RAFFLE_WINNERS_PER_DRAW_MAX, INTERACTION_RAFFLE_WINNERS_TOTAL_MAX,
@@ -140,6 +141,32 @@ pub fn validate_snapshot(snapshot: &InteractionSnapshot) -> bool {
         return false;
     }
     if snapshot.goal.target == 0 || snapshot.goal.current > snapshot.goal.target {
+        return false;
+    }
+    if snapshot
+        .goal
+        .title
+        .as_deref()
+        .map(|t| !bounded_text(t, INTERACTION_TITLE_MAX_CHARS))
+        .unwrap_or(false)
+        || snapshot
+            .goal
+            .description
+            .as_deref()
+            .map(|d| !bounded_text(d, INTERACTION_PROMPT_MAX_CHARS))
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    // The host queue is planning state the relay never forwards
+    // (`sanitize_snapshot` clears it); bound it structurally so a
+    // hostile host cannot smuggle an unbounded list into validation.
+    if snapshot.queued_activities.len() > INTERACTION_QUEUE_MAX
+        || snapshot.queued_activities.iter().any(|a| {
+            !bounded_id(&a.id, INTERACTION_ACTIVITY_ID_MAX_CHARS)
+                || !bounded_text(&a.title, INTERACTION_TITLE_MAX_CHARS)
+        })
+    {
         return false;
     }
     if snapshot.leaderboard.len() > INTERACTION_LEADERBOARD_MAX {
@@ -413,6 +440,9 @@ pub fn sanitize_snapshot(snapshot: &mut InteractionSnapshot, target_participant:
     // (mirrors `audience_snapshot` in the core, which targeted
     // snapshots inherit before their own viewer is attached).
     snapshot.blocked_participant_ids.clear();
+    // The pre-built next-question queue (incl. queued answers) is
+    // host-only planning state and never leaves through the relay.
+    snapshot.queued_activities.clear();
     if let Some(activity) = &mut snapshot.primary_activity {
         // Full quiz configuration is host-only in every view the relay
         // may carry.

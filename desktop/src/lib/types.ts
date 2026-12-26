@@ -238,6 +238,8 @@ export interface InteractionReactionCounts {
 export interface InteractionGoal {
   current: number
   target: number
+  title?: string
+  description?: string
 }
 
 export interface InteractionLeaderboardEntry {
@@ -259,6 +261,8 @@ export interface InteractionSnapshot {
   blockedParticipantIds: string[]
   // Host/desktop snapshots never carry a viewer block (audience-only).
   viewer?: InteractionViewerState | null
+  // Host-only pre-built next activities; audience snapshots are empty.
+  queuedActivities: InteractionActivityView[]
 }
 
 export interface InteractionStatePayload {
@@ -276,6 +280,7 @@ export const DEFAULT_INTERACTION_SNAPSHOT: InteractionSnapshot = {
   leaderboard: [],
   participantCount: 0,
   blockedParticipantIds: [],
+  queuedActivities: [],
 }
 
 export interface AppVersionInfo {

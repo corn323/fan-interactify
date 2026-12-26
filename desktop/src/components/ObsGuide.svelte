@@ -1,6 +1,7 @@
 <script lang="ts">
   const STICKS_URL = 'http://localhost:3001/interactionPage/?layer=sticks'
   const QR_URL = 'http://localhost:3001/interactionPage/?layer=qr'
+  const INTERACTION_URL = 'http://127.0.0.1:3002/interactivePage/'
   const LEGACY_URL = 'http://localhost:3001/interactionPage'
   let copied = $state<string | null>(null)
   let timer = 0
@@ -38,7 +39,7 @@
     <h2 id="obs-heading" class="panel-title">
       OBS 設定
     </h2>
-    <span class="panel-hint">兩個透明來源</span>
+      <span class="panel-hint">三個透明來源</span>
   </div>
 
   <div class="obs-source">
@@ -67,14 +68,27 @@
     </div>
   </div>
 
+  <div class="obs-source">
+    <div class="obs-source-head">
+      <span class="obs-source-name">互動圖層來源（題目・反應・目標）</span>
+      <span class="obs-spec-value">1920 × 1080</span>
+    </div>
+    <div class="obs-url-row">
+      <code>{INTERACTION_URL}</code>
+      <button class="btn sm" type="button" onclick={() => void copy('interaction', INTERACTION_URL)}>
+        {copied === 'interaction' ? '已複製' : '複製'}
+      </button>
+    </div>
+  </div>
+
   <p class="obs-specs">
     <span><span class="obs-spec-label">背景</span> <span class="obs-spec-value">透明</span></span>
-    <span><span class="obs-spec-label">來源</span> <span class="obs-spec-value">兩個瀏覽器來源</span></span>
+    <span><span class="obs-spec-label">來源</span> <span class="obs-spec-value">三個瀏覽器來源</span></span>
   </p>
 
   <ol class="obs-steps">
-    <li>在 OBS 新增兩個「瀏覽器」來源，分別貼上網址；尺寸與背景保持透明。</li>
-    <li>兩個來源可自由移動、縮放、顯示或隱藏；QR Code 請避免縮得太小。</li>
+    <li>在 OBS 新增三個「瀏覽器」來源，分別貼上網址；尺寸與背景保持透明。</li>
+    <li>三個來源可自由移動、縮放、顯示或隱藏；QR Code 請避免縮得太小。</li>
     <li>需要更新畫面時，對來源按「重新整理」，不需重啟服務。</li>
   </ol>
 

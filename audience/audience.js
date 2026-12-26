@@ -1,6 +1,9 @@
 (() => {
-  const statusEl = document.getElementById('status')
-  const statusTextEl = document.getElementById('status-text')
+  // Embedded mode (interactive page): the stick panel carries its own
+  // status pill ids so the page header status stays owned by
+  // interactive.js. Standalone stick page keeps the legacy ids.
+  const statusEl = document.getElementById('stick-status') || document.getElementById('status')
+  const statusTextEl = document.getElementById('stick-status-text') || document.getElementById('status-text')
   const permissionEl = document.getElementById('permission')
   const permissionButton = document.getElementById('permission-button')
   const hintEl = document.getElementById('hint')
@@ -26,9 +29,13 @@
     ? 'wss'
     : 'ws'
   const pathMatch = /^\/j\/([\w-]{8,64})\/?$/.exec(location.pathname)
+  // Embedded in the interactive page the path is /interactive/, so the
+  // session id arrives via the host page's __FI_STICK_SESSION_ID__.
   const vpsSessionId = pathMatch
     ? pathMatch[1]
-    : null
+    : (typeof window.__FI_STICK_SESSION_ID__ === 'string' && window.__FI_STICK_SESSION_ID__
+      ? window.__FI_STICK_SESSION_ID__
+      : null)
   const isVps = Boolean(vpsSessionId)
   const storageSuffix = vpsSessionId
     ? `:${vpsSessionId}`
@@ -53,6 +60,12 @@
   }
 
   function readSessionToken() {
+    // Embedded mode: interactive.js already consumed ?t= (and stripped
+    // the query string) and hands the join token over directly.
+    if (typeof window.__FI_STICK_TOKEN__ === 'string' && window.__FI_STICK_TOKEN__) {
+      storageSet(`${TOKEN_STORAGE_KEY}${storageSuffix}`, window.__FI_STICK_TOKEN__)
+      return window.__FI_STICK_TOKEN__
+    }
     const fromUrl = new URLSearchParams(location.search).get('t')
     const key = `${TOKEN_STORAGE_KEY}${storageSuffix}`
     if (fromUrl) {

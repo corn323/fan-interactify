@@ -54,6 +54,9 @@
   const goalTargetEl = document.getElementById('goal-target')
   const goalTrackEl = document.getElementById('goal-track')
   const goalFillEl = document.getElementById('goal-fill')
+  const goalTitleEl = document.getElementById('goal-title')
+  const goalDescEl = document.getElementById('goal-desc')
+  const goalDoneEl = document.getElementById('goal-done')
   const reactionButtons = Array.from(document.querySelectorAll('[data-reaction]'))
   const goalButtons = Array.from(document.querySelectorAll('[data-goal]'))
   const reactionCountEls = {
@@ -157,6 +160,16 @@
   }
 
   const target = resolveTarget()
+  // Hand the same join identity to the embedded light-stick client
+  // (audience.js, loaded after this script): it derives its own stick
+  // device connection from these values instead of the ?t=/path it
+  // would otherwise expect on the standalone stick page.
+  if (target) {
+    window.__FI_STICK_TOKEN__ = target.token
+    if (target.sessionId) {
+      window.__FI_STICK_SESSION_ID__ = target.sessionId
+    }
+  }
   const state = {
     mode: target ? target.mode : null,
     sessionId: target ? target.sessionId : null,
@@ -1454,6 +1467,17 @@
     const percent = goalTarget > 0 ? Math.min(100, Math.round((current / goalTarget) * 100)) : 0
     goalCurrentEl.textContent = String(current)
     goalTargetEl.textContent = String(goalTarget)
+    if (goalTitleEl) {
+      goalTitleEl.textContent = typeof goal.title === 'string' ? goal.title : ''
+      goalTitleEl.hidden = !goalTitleEl.textContent
+    }
+    if (goalDescEl) {
+      goalDescEl.textContent = typeof goal.description === 'string' ? goal.description : ''
+      goalDescEl.hidden = !goalDescEl.textContent
+    }
+    if (goalDoneEl) {
+      goalDoneEl.hidden = !(goalTarget > 0 && current >= goalTarget)
+    }
     goalFillEl.style.width = `${percent}%`
     goalTrackEl.setAttribute('aria-valuemax', String(goalTarget))
     goalTrackEl.setAttribute('aria-valuenow', String(current))

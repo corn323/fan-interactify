@@ -386,6 +386,43 @@ impl AppService {
         })
     }
 
+    /// End the current activity and promote the next queued one.
+    pub fn interaction_advance_activity(&self) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.advance_to_next_activity()?;
+        self.interaction_view_result(snapshot, "切換下一題後找不到活動資料。")
+    }
+
+    /// End the current activity and discard the whole pre-built queue.
+    pub fn interaction_end_all_activities(
+        &self,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.end_all_activities()?;
+        self.push_interaction_viewer_snapshots();
+        self.interaction_view_result(snapshot, "結束活動後找不到活動資料。")
+    }
+
+    pub fn interaction_remove_queued_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<InteractionActivityView, InteractionError> {
+        self.require_interaction_service()?;
+        let snapshot = self.interaction.remove_queued_activity(activity_id)?;
+        self.interaction_view_result(snapshot, "移除佇列題目後找不到活動資料。")
+    }
+
+    /// Configure the shared goal (name / description / target).
+    pub fn interaction_set_goal(
+        &self,
+        title: Option<&str>,
+        description: Option<&str>,
+        target: u64,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        self.require_interaction_service()?;
+        self.interaction.set_goal(title, description, target)
+    }
+
     pub fn interaction_replace_draft_activity(
         &self,
         input: InteractionActivityInput,

@@ -30,6 +30,7 @@
         <p class="obs-activity-title" id="activity-title">等待直播主建立活動</p>
         <p class="obs-activity-prompt" id="activity-prompt" hidden></p>
         <p class="obs-activity-meta" id="activity-meta" hidden></p>
+        <ol class="obs-activity-options" id="activity-options" hidden></ol>
         <ol class="obs-activity-results" id="activity-results" hidden></ol>
         <p class="obs-activity-correct" id="activity-correct" hidden></p>
         <div class="obs-word-cloud" id="word-cloud" aria-label="已通過審核的詞語" hidden></div>
@@ -58,9 +59,11 @@
 
       <div class="obs-goal">
         <div class="obs-goal-head">
-          <span class="obs-goal-label">共同目標</span>
+          <span class="obs-goal-label" id="goal-label">共同目標</span>
           <span class="obs-goal-value"><span id="goal-current">0</span> / <span id="goal-target">100</span></span>
         </div>
+        <p class="obs-goal-desc" id="goal-desc" hidden></p>
+        <p class="obs-goal-done" id="goal-done" hidden>已達成！</p>
         <div
           class="obs-goal-track" id="goal-track" role="progressbar" aria-label="共同目標進度"
           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
@@ -77,6 +80,7 @@
         <ol class="obs-leaderboard-list" id="leaderboard"></ol>
       </div>
     </section>
+    <div class="obs-reaction-layer" id="reaction-layer" aria-hidden="true"></div>
   </main>
   <script src="./obs.js"></script>
 </body>

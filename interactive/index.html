@@ -23,24 +23,18 @@
       </div>
     </header>
 
-    <section class="card intro-card" aria-labelledby="page-heading">
-      <p class="eyebrow">
-        直播互動
-      </p>
-      <h1 id="page-heading" class="page-heading">
-        一起參與直播
-      </h1>
-      <p class="intro-hint" id="identity-hint">
+    <section class="identity-row" aria-label="你的暱稱">
+      <p class="identity-hint" id="identity-hint">
         連線後會自動以匿名身分加入，也可以設定暱稱。
       </p>
       <div class="nickname-row">
         <label class="sr-only" for="nickname">暱稱（選填）</label>
         <input
           id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname"
-          placeholder="暱稱（選填，最多 24 字）"
+          placeholder="暱稱（選填）"
         >
         <button id="nickname-save" class="ghost-button" type="button">
-          更新暱稱
+          更新
         </button>
       </div>
     </section>
@@ -123,6 +117,26 @@
       <p id="activity-meta" class="meta" hidden></p>
     </section>
 
+    <details class="card stick-panel" id="stick-panel" open>
+      <summary class="stick-summary">
+        <span>螢光棒</span>
+        <span class="status stick-status" id="stick-status" data-state="connecting">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="stick-status-text">螢光棒連線中…</span>
+        </span>
+      </summary>
+      <div class="stick-stage" aria-hidden="true">
+        <div class="stick-glow"></div>
+        <img id="stick" class="stick-img" src="/lightStick.png" alt="">
+      </div>
+      <section class="stick-permission" id="permission" hidden>
+        <p>iPhone、iPad 需要你點一下按鈕，才能取得方向感測器權限。</p>
+        <button id="permission-button" class="primary-button stick-permission-button" type="button">允許方向感測</button>
+      </section>
+      <p class="hint" id="hint">把手機拿穩，左右傾斜約 15 度就會開始擺動。</p>
+      <p class="note" id="note" hidden>此裝置沒有可用的方向感測器，頁面仍可開啟，但無法控制螢光棒。</p>
+    </details>
+
     <section class="card" aria-labelledby="reaction-heading">
       <div class="card-head">
         <h2 id="reaction-heading" class="card-title">
@@ -131,19 +145,19 @@
         <span class="meta">輕點送出</span>
       </div>
       <div class="reaction-grid">
-        <button class="reaction-button" type="button" data-reaction="heart">
+        <button class="reaction-button" type="button" data-reaction="heart" aria-label="送出愛心反應">
           <span class="reaction-name">愛心</span>
           <span class="reaction-count" id="count-heart">0</span>
         </button>
-        <button class="reaction-button" type="button" data-reaction="clap">
+        <button class="reaction-button" type="button" data-reaction="clap" aria-label="送出拍手反應">
           <span class="reaction-name">拍手</span>
           <span class="reaction-count" id="count-clap">0</span>
         </button>
-        <button class="reaction-button" type="button" data-reaction="fire">
+        <button class="reaction-button" type="button" data-reaction="fire" aria-label="送出火焰反應">
           <span class="reaction-name">火焰</span>
           <span class="reaction-count" id="count-fire">0</span>
         </button>
-        <button class="reaction-button" type="button" data-reaction="laugh">
+        <button class="reaction-button" type="button" data-reaction="laugh" aria-label="送出笑聲反應">
           <span class="reaction-name">笑聲</span>
           <span class="reaction-count" id="count-laugh">0</span>
         </button>
@@ -157,43 +171,46 @@
         </h2>
         <span class="goal-numbers"><span id="goal-current">0</span> / <span id="goal-target">100</span></span>
       </div>
+      <p id="goal-title" class="goal-title" hidden></p>
+      <p id="goal-desc" class="goal-desc" hidden></p>
       <div
         id="goal-track" class="goal-track" role="progressbar" aria-label="共同目標進度"
         aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
       >
         <div id="goal-fill" class="goal-fill"></div>
       </div>
+      <p id="goal-done" class="goal-done" hidden>已達成！感謝大家一起完成共同目標。</p>
+      <p class="hint">點下方按鈕為共同目標貢獻點數，大家一起累積進度。</p>
       <div class="goal-actions">
-        <button class="goal-button" type="button" data-goal="1">
+        <button class="goal-button" type="button" data-goal="1" aria-label="為共同目標加 1 分">
           加 1 分
         </button>
-        <button class="goal-button" type="button" data-goal="3">
+        <button class="goal-button" type="button" data-goal="3" aria-label="為共同目標加 3 分">
           加 3 分
         </button>
-        <button class="goal-button" type="button" data-goal="5">
+        <button class="goal-button" type="button" data-goal="5" aria-label="為共同目標加 5 分">
           加 5 分
         </button>
       </div>
     </section>
 
-    <section class="card" aria-labelledby="leaderboard-heading">
-      <div class="card-head">
-        <h2 id="leaderboard-heading" class="card-title">
-          排行榜
-        </h2>
+    <details class="card">
+      <summary class="card-head leaderboard-summary">
+        <h2 class="card-title">排行榜</h2>
         <span class="meta"><span id="participant-count">0</span> 人在線</span>
-      </div>
+      </summary>
       <p id="leaderboard-empty" class="hint">
         尚無分數。參加互動後，分數會出現在這裡。
       </p>
       <ol id="leaderboard" class="leaderboard" hidden></ol>
-    </section>
+    </details>
 
     <footer class="footer">
-      目前提供問答／猜歌、投票、預測、文字雲、Q&A、抽獎、即時反應與共同目標；操作是否開放以伺服器狀態為準。
+      目前提供問答／猜歌、投票、預測、文字雲、Q&A、抽獎、即時反應、螢光棒與共同目標；操作是否開放以伺服器狀態為準。
     </footer>
   </main>
   <script src="./interactive.js"></script>
+  <script src="/audience.js"></script>
 </body>
 
 </html>

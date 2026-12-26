@@ -11,6 +11,11 @@
   const activityPrompt = document.getElementById('activity-prompt')
   const activityMeta = document.getElementById('activity-meta')
   const activityResultsEl = document.getElementById('activity-results')
+  const activityOptionsEl = document.getElementById('activity-options')
+  const reactionLayerEl = document.getElementById('reaction-layer')
+  const goalLabelEl = document.getElementById('goal-label')
+  const goalDescEl = document.getElementById('goal-desc')
+  const goalDoneEl = document.getElementById('goal-done')
   const activityCorrectEl = document.getElementById('activity-correct')
   const wordCloudEl = document.getElementById('word-cloud')
   const qaListEl = document.getElementById('qa-list')
@@ -123,6 +128,80 @@
     return parts.join(' · ')
   }
 
+  // Option labels are always public (the audience filter only strips
+  // tallies/correct answers pre-reveal), so the stream can show the
+  // actual choices being voted on / answered even while results are
+  // hidden. The correct mark appears only when the server publishes
+  // `correctOptionId` (post-reveal).
+  function renderActivityOptions(activity) {
+    const options = Array.isArray(activity.options) ? activity.options : []
+    activityOptionsEl.textContent = ''
+    activityOptionsEl.hidden = options.length === 0
+    for (const opt of options) {
+      if (!opt || typeof opt.id !== 'string') {
+        continue
+      }
+      const item = document.createElement('li')
+      const correct = activity.correctOptionId === opt.id
+      item.className = correct ? 'obs-activity-option correct' : 'obs-activity-option'
+      item.textContent = correct ? `${String(opt.label || opt.id)} ✓` : String(opt.label || opt.id)
+      activityOptionsEl.appendChild(item)
+    }
+  }
+
+  const REACTION_GLYPHS = {
+    heart: '♥',
+    clap: '👏',
+    fire: '🔥',
+    laugh: '😄',
+  }
+  const REACTION_FLOAT_MS = 2300
+  const MAX_FLOATING_REACTIONS = 18
+  let prevReactionCounts = null
+
+  // Transient stream feedback for new reactions: the snapshot only
+  // carries cumulative counters, so each increase spawns a short-lived
+  // floating glyph (capped, coalesced) that removes itself; multiple
+  // simultaneous reactions stack in separate lanes instead of
+  // overwriting each other.
+  function spawnReactionFloat(kind) {
+    if (!reactionLayerEl || reactionLayerEl.childElementCount >= MAX_FLOATING_REACTIONS) {
+      return
+    }
+    const el = document.createElement('span')
+    el.className = `obs-reaction-float float-${kind}`
+    el.textContent = REACTION_GLYPHS[kind] || ''
+    el.style.left = `${58 + Math.random() * 36}%`
+    el.style.bottom = `${10 + Math.random() * 14}%`
+    reactionLayerEl.appendChild(el)
+    window.setTimeout(() => el.remove(), REACTION_FLOAT_MS)
+  }
+
+  function noteReactionCounts(reactions) {
+    const current = {}
+    for (const key of Object.keys(REACTION_GLYPHS)) {
+      current[key] = Number(reactions[key]) || 0
+    }
+    if (prevReactionCounts) {
+      for (const key of Object.keys(REACTION_GLYPHS)) {
+        const delta = current[key] - prevReactionCounts[key]
+        if (delta > 0) {
+          const burst = Math.min(delta, 3)
+          for (let i = 0; i < burst; i += 1) {
+            spawnReactionFloat(key)
+          }
+          const card = document.querySelector(`.obs-reaction[data-reaction="${key}"]`)
+          if (card) {
+            card.classList.remove('bump')
+            void card.offsetWidth
+            card.classList.add('bump')
+          }
+        }
+      }
+    }
+    prevReactionCounts = current
+  }
+
   function renderActivityResults(activity) {
     const tallies = Array.isArray(activity.tallies) ? activity.tallies : []
     activityResultsEl.textContent = ''
@@ -233,6 +312,8 @@
     const activity = snapshot.primaryActivity
     activityResultsEl.hidden = true
     activityResultsEl.textContent = ''
+    activityOptionsEl.hidden = true
+    activityOptionsEl.textContent = ''
     activityCorrectEl.hidden = true
     activityCorrectEl.textContent = ''
     if (!activity) {
@@ -281,6 +362,7 @@
     // Results/correct answers arrive only when the server publishes them
     // (revealed quiz/prediction, ended or live-visible vote). The OBS
     // layer never derives counts from hidden data.
+    renderActivityOptions(activity)
     renderActivityResults(activity)
     renderPhase3(activity)
     const revealedish = status === 'revealed' || (status === 'ended' && activity.revealedAt)
@@ -345,6 +427,7 @@
         target.textContent = String(Number(reactions[key]) || 0)
       }
     }
+    noteReactionCounts(reactions)
     const goal = snapshot.goal && typeof snapshot.goal === 'object'
       ? snapshot.goal
       : { current: 0, target: 100 }
@@ -353,6 +436,18 @@
     const percent = goalTarget > 0 ? Math.min(100, Math.round((current / goalTarget) * 100)) : 0
     goalCurrentEl.textContent = String(current)
     goalTargetEl.textContent = String(goalTarget)
+    if (goalLabelEl) {
+      goalLabelEl.textContent = typeof goal.title === 'string' && goal.title
+        ? `共同目標：${goal.title}`
+        : '共同目標'
+    }
+    if (goalDescEl) {
+      goalDescEl.textContent = typeof goal.description === 'string' ? goal.description : ''
+      goalDescEl.hidden = !goalDescEl.textContent
+    }
+    if (goalDoneEl) {
+      goalDoneEl.hidden = !(goalTarget > 0 && current >= goalTarget)
+    }
     goalFillEl.style.width = `${percent}%`
     goalTrackEl.setAttribute('aria-valuemax', String(goalTarget))
     goalTrackEl.setAttribute('aria-valuenow', String(current))

@@ -14,7 +14,7 @@
   }
   let { navigate }: Props = $props()
 
-  const OBS_URL = 'http://localhost:3001/interactivePage/'
+  const OBS_URL = 'http://127.0.0.1:3002/interactivePage/'
   const REACTIONS = [
     { key: 'heart', label: '愛心' },
     { key: 'clap', label: '拍手' },
@@ -37,6 +37,52 @@
 
   const snapshot = $derived(store.interaction)
   const activity = $derived(snapshot.primaryActivity)
+  const queuedActivities = $derived(snapshot.queuedActivities ?? [])
+  const primaryBusy = $derived(
+    Boolean(activity && activity.status !== 'ended'),
+  )
+
+  function kindLabelFor(item: InteractionActivityView): string {
+    switch (item.kind) {
+      case 'quiz': return '問答／猜歌'
+      case 'vote': return item.selectionMode === 'multiple' ? '投票（多選）' : '投票（單選）'
+      case 'prediction': return '預測'
+      case 'word-cloud': return '文字雲'
+      case 'qa': return 'Q&A 提問'
+      case 'raffle': return '抽獎'
+      case 'test': return '連線測試'
+      default: return ''
+    }
+  }
+
+  // Shared-goal editor (synced from the server snapshot until edited).
+  let goalTitle = $state('')
+  let goalDescription = $state('')
+  let goalTargetInput = $state(100)
+  let goalDirty = $state(false)
+  $effect(() => {
+    if (!goalDirty) {
+      goalTitle = store.interaction.goal.title ?? ''
+      goalDescription = store.interaction.goal.description ?? ''
+      goalTargetInput = store.interaction.goal.target || 100
+    }
+  })
+
+  async function onSaveGoal(): Promise<void> {
+    const target = Math.trunc(Number(goalTargetInput))
+    if (!Number.isInteger(target) || target < 1 || target > 1_000_000) {
+      store.interactionError = '共同目標數值需為 1 到 1000000。'
+      return
+    }
+    const ok = await store.setInteractionGoal(
+      goalTitle.trim() ? goalTitle.trim() : null,
+      goalDescription.trim() ? goalDescription.trim() : null,
+      target,
+    )
+    if (ok) {
+      goalDirty = false
+    }
+  }
   const joinUrl = $derived(store.interactionJoinUrl)
   const canOperate = $derived(store.serviceRunning && store.bridgeReady)
   const busy = $derived(store.interactionBusy)
@@ -1017,7 +1063,7 @@
                   disabled={busy || !canOperate}
                   onclick={() => void store.endInteractionActivity()}
                 >
-                  {activity.kind === 'vote' ? '結束投票' : '結束活動'}
+                  {activity.kind === 'vote' ? '結束目前題目（投票）' : '結束目前題目'}
                 </button>
               {:else if activity.status === 'locked'}
                 {#if activity.kind === 'prediction'}
@@ -1053,7 +1099,7 @@
                   disabled={busy || !canOperate}
                   onclick={() => void store.endInteractionActivity()}
                 >
-                  結束活動
+                  結束目前題目
                 </button>
               {:else if activity.status === 'revealed'}
                 {#if activity.kind === 'raffle'}
@@ -1097,7 +1143,7 @@
                   disabled={busy || !canOperate}
                   onclick={() => void store.endInteractionActivity()}
                 >
-                  結束活動
+                  結束目前題目
                 </button>
               {/if}
             </div>
@@ -1138,10 +1184,64 @@
         </p>
       {/if}
 
-      {#if (!activity || activity.status === 'ended') && !builderOpen}
+      {#if queuedActivities.length > 0 || primaryBusy}
+        <div class="queue-block" aria-label="下一題佇列">
+          <p class="field-label">題目流程</p>
+          <p class="activity-meta-line">
+            目前題目：{activity ? `${activity.title}（${kindLabelFor(activity)}・${statusLabel}）` : '無'}
+          </p>
+          <p class="activity-meta-line">
+            下一題：{queuedActivities[0] ? `${queuedActivities[0].title}（${kindLabelFor(queuedActivities[0])}）` : '尚未預建'}
+            · 佇列 {queuedActivities.length} 題
+          </p>
+          {#if queuedActivities.length > 0}
+            <ol class="queue-list">
+              {#each queuedActivities as queued, index (queued.id)}
+                <li class="queue-row">
+                  <span class="queue-index">{index + 1}</span>
+                  <span class="queue-title">{queued.title}</span>
+                  <span class="activity-meta-line">{kindLabelFor(queued)}</span>
+                  <button
+                    class="btn sm danger" type="button"
+                    disabled={busy || !canOperate}
+                    onclick={() => void store.removeQueuedInteractionActivity(queued.id)}
+                  >
+                    移除
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+          <div class="form-actions">
+            <button
+              class="btn primary sm" type="button"
+              disabled={busy || !canOperate || queuedActivities.length === 0}
+              onclick={() => void store.advanceInteractionActivity()}
+            >
+              結束目前題目並切下一題
+            </button>
+            <button
+              class="btn danger sm" type="button"
+              disabled={busy || !canOperate || !activity}
+              onclick={() => {
+                if (window.confirm('結束整個活動並清除佇列中的預建題目？排行榜分數會保留。此操作無法復原。')) {
+                  void store.endAllInteractionActivities()
+                }
+              }}
+            >
+              結束整個活動（清除佇列）
+            </button>
+          </div>
+          <p class="form-hint">
+            在目前題目進行時可預先建立下一題加入佇列，不會影響目前作答與分數；切換後，下一題會以草稿狀態等待按下「開始活動」。
+          </p>
+        </div>
+      {/if}
+
+      {#if !builderOpen}
         <div class="module-entry">
           <p class="field-label">
-            建立活動
+            {primaryBusy ? '預建下一題（加入佇列）' : '建立活動'}
           </p>
           <div class="form-actions" role="group" aria-label="選擇活動類型">
             <button class="btn sm" type="button" onclick={() => { resetBuilderFor('quiz'); builderOpen = true }}>
@@ -1169,11 +1269,11 @@
         </div>
       {/if}
 
-      {#if builderOpen && (!activity || activity.status === 'ended' || activity.status === 'draft')}
+      {#if builderOpen && (!editingDraft || activity?.status === 'draft')}
         <form class="create-form builder-form" onsubmit={onBuildSubmit} aria-labelledby="builder-heading">
           <div class="panel-head builder-head">
             <h3 id="builder-heading" class="panel-title builder-title">
-              {editingDraft ? '修改題目設定' : '建立活動'}
+              {editingDraft ? '修改題目設定' : primaryBusy ? '預建下一題' : '建立活動'}
             </h3>
             <div class="module-tabs" role="tablist" aria-label="活動類型">
               {#each (['quiz', 'vote', 'prediction', 'word-cloud', 'qa', 'raffle', 'test'] as ModuleKind[]) as kind (kind)}
@@ -1436,7 +1536,7 @@
               class="btn primary sm" type="submit"
               disabled={busy || !canOperate || !builderTitle.trim()}
             >
-              {editingDraft ? '儲存設定' : '建立活動'}
+              {editingDraft ? '儲存設定' : primaryBusy ? '加入下一題佇列' : '建立活動'}
             </button>
             <button
               class="btn sm" type="button" disabled={busy}
@@ -1471,7 +1571,12 @@
 
       <div class="goal-block">
         <div class="goal-head">
-          <span class="goal-label">共同目標</span>
+          <span class="goal-label">
+            {snapshot.goal.title ? `共同目標：${snapshot.goal.title}` : '共同目標'}
+            {#if snapshot.goal.target > 0 && snapshot.goal.current >= snapshot.goal.target}
+              <span class="correct-mark">已達成</span>
+            {/if}
+          </span>
           <span class="goal-value">{snapshot.goal.current} / {snapshot.goal.target}</span>
         </div>
         <div
@@ -1480,9 +1585,45 @@
         >
           <div class="goal-fill" style={`width: ${goalPercent}%`}></div>
         </div>
-        <p class="goal-hint">
-          觀眾頁的「加一分」會推進共同目標，每次增加 1 至 5 分。
-        </p>
+        {#if snapshot.goal.description}
+          <p class="goal-hint">{snapshot.goal.description}</p>
+        {:else}
+          <p class="goal-hint">
+            觀眾在互動頁點「為共同目標加分」按鈕推進進度，每次增加 1 至 5 分，達標後顯示完成。
+          </p>
+        {/if}
+        <div class="goal-editor">
+          <label class="field">
+            <span class="field-label">目標名稱（選填）</span>
+            <input
+              class="text-input" type="text" maxlength="80" bind:value={goalTitle}
+              placeholder="例如：今晚衝破 100 分" disabled={busy || !canOperate}
+              oninput={() => { goalDirty = true }}
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">如何參與（選填）</span>
+            <input
+              class="text-input" type="text" maxlength="240" bind:value={goalDescription}
+              placeholder="例如：點互動頁的加分按鈕，每次 +1 到 +5 分" disabled={busy || !canOperate}
+              oninput={() => { goalDirty = true }}
+            />
+          </label>
+          <label class="field duration-field">
+            <span class="field-label">目標數值</span>
+            <input
+              class="text-input" type="number" min="1" max="1000000" bind:value={goalTargetInput}
+              disabled={busy || !canOperate} oninput={() => { goalDirty = true }}
+            />
+          </label>
+          <button
+            class="btn sm" type="button"
+            disabled={busy || !canOperate}
+            onclick={() => void onSaveGoal()}
+          >
+            儲存共同目標
+          </button>
+        </div>
       </div>
 
       <div class="leaderboard">
@@ -2128,6 +2269,63 @@
     font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
     font-size: var(--fs-xs);
     overflow-wrap: anywhere;
+  }
+
+  .queue-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 4px 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .queue-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .queue-index {
+    display: grid;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .queue-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+    font-weight: 650;
+  }
+
+  .goal-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
   }
 
   @media (max-width: 900px) {

@@ -13,8 +13,9 @@ use fi_protocol::{
     INTERACTION_ACTIVITY_ID_MAX_CHARS, INTERACTION_DEDUPE_CAP, INTERACTION_DURATION_SECS_MAX,
     INTERACTION_DURATION_SECS_MIN, INTERACTION_ENTRY_ID_MAX_CHARS, INTERACTION_GOAL_MAX_STEP,
     INTERACTION_NICKNAME_MAX_CHARS, INTERACTION_OPTIONS_MAX, INTERACTION_OPTION_ID_MAX_CHARS,
-    INTERACTION_OPTION_LABEL_MAX_CHARS, INTERACTION_PARTICIPANTS_MAX,
+    INTERACTION_OPTION_LABEL_MAX_CHARS,     INTERACTION_PARTICIPANTS_MAX,
     INTERACTION_PREDICTION_POINTS, INTERACTION_PROMPT_MAX_CHARS, INTERACTION_PROTOCOL_VERSION,
+    INTERACTION_QUEUE_MAX,
     INTERACTION_QA_AUDIENCE_QUESTIONS_MAX, INTERACTION_QA_COOLDOWN_MS,
     INTERACTION_QA_PER_PARTICIPANT_MAX, INTERACTION_QA_QUESTIONS_MAX,
     INTERACTION_QA_TEXT_MAX_CHARS, INTERACTION_QUIZ_POINTS, INTERACTION_QUIZ_QUESTIONS_MAX,
@@ -560,6 +561,10 @@ struct Inner {
     revision: u64,
     updated_at: u64,
     primary: Option<ActivityState>,
+    /// Pre-built next activities (host-only queue). Creating an activity
+    /// while a non-ended primary exists enqueues here instead of
+    /// replacing/resetting the live activity, scores or history.
+    queue: VecDeque<ActivityState>,
     reactions: InteractionReactionCounts,
     goal: InteractionGoal,
     participants: HashMap<String, Participant>,
@@ -578,6 +583,7 @@ impl Inner {
             revision: 0,
             updated_at: 0,
             primary: None,
+            queue: VecDeque::new(),
             reactions: InteractionReactionCounts::default(),
             goal: InteractionGoal::default(),
             participants: HashMap::new(),
@@ -622,11 +628,16 @@ impl Inner {
             updated_at: self.updated_at,
             primary_activity: self.primary.as_ref().map(|a| a.view(&self.participants)),
             reactions: self.reactions,
-            goal: self.goal,
+            goal: self.goal.clone(),
             leaderboard,
             participant_count,
             blocked_participant_ids,
             viewer: None,
+            queued_activities: self
+                .queue
+                .iter()
+                .map(|a| a.view(&self.participants))
+                .collect(),
         }
     }
 
@@ -637,6 +648,9 @@ impl Inner {
         }
         // Blocked ids are host-only moderation state.
         snapshot.blocked_participant_ids.clear();
+        // The pre-built queue is host-only planning state; queued
+        // questions (including answers) must never reach the audience.
+        snapshot.queued_activities.clear();
         snapshot
     }
 
@@ -983,18 +997,26 @@ impl InteractionManager {
     ) -> Result<InteractionSnapshot, InteractionError> {
         let built = build_activity(input, now, &random_hex(12))?;
         let mut inner = self.inner.lock().unwrap();
-        if let Some(existing) = &inner.primary {
-            if matches!(
-                existing.status,
-                InteractionActivityStatus::Open
-                    | InteractionActivityStatus::Locked
-                    | InteractionActivityStatus::Revealed
-            ) {
+        // Pre-building the next activity while one is in progress is a
+        // supported host flow: the new activity joins the host-only
+        // queue untouched, so the live primary, its submissions/scores
+        // and finished-question history are never reset by queuing.
+        let primary_busy = inner.primary.as_ref().is_some_and(|existing| {
+            !matches!(existing.status, InteractionActivityStatus::Ended)
+        });
+        if primary_busy {
+            if inner.queue.len() >= INTERACTION_QUEUE_MAX {
                 return Err(InteractionError::new(
-                    InteractionErrorCode::ActivityExists,
-                    "目前已有進行中的活動，請先結束後再建立。",
+                    InteractionErrorCode::InvalidInput,
+                    format!("下一題佇列已滿（最多 {INTERACTION_QUEUE_MAX} 題），請先切換或移除佇列中的題目。"),
                 ));
             }
+            inner.queue.push_back(built);
+            inner.bump(now);
+            let snapshot = inner.snapshot();
+            drop(inner);
+            self.publish(snapshot.clone());
+            return Ok(snapshot);
         }
         inner.primary = Some(built);
         inner.bump(now);
@@ -1222,6 +1244,184 @@ impl InteractionManager {
         primary.updated_at = now;
         inner.bump(now);
         inner.pending_publish = false;
+        let snapshot = inner.snapshot();
+        drop(inner);
+        self.publish(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// End the current activity (if it is still live) and promote the
+    /// next queued activity to primary (as a draft the host starts
+    /// explicitly). This is the "結束目前題目，換下一題" operation and is
+    /// deliberately distinct from `end_all_activities`, which also
+    /// discards the whole queue. Participant scores are untouched.
+    pub fn advance_to_next_activity(&self) -> Result<InteractionSnapshot, InteractionError> {
+        self.advance_to_next_activity_at(now_ms())
+    }
+
+    fn advance_to_next_activity_at(
+        &self,
+        now: u64,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        let mut inner = self.inner.lock().unwrap();
+        let _ = inner.expire_locked(now);
+        if inner.queue.is_empty() {
+            return Err(InteractionError::new(
+                InteractionErrorCode::InvalidInput,
+                "佇列中沒有下一題，請先預建下一題。",
+            ));
+        }
+        if let Some(primary) = inner.primary.as_mut() {
+            if !matches!(primary.status, InteractionActivityStatus::Ended) {
+                primary.status = InteractionActivityStatus::Ended;
+                primary.ended_at = Some(now);
+                primary.updated_at = now;
+            }
+        }
+        let next = inner
+            .queue
+            .pop_front()
+            .expect("queue checked non-empty above");
+        inner.primary = Some(next);
+        inner.bump(now);
+        inner.pending_publish = false;
+        let snapshot = inner.snapshot();
+        drop(inner);
+        self.publish(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// End the current activity AND discard the entire pre-built queue
+    /// ("結束整個活動"). Scores/leaderboard history are preserved.
+    pub fn end_all_activities(&self) -> Result<InteractionSnapshot, InteractionError> {
+        self.end_all_activities_at(now_ms())
+    }
+
+    fn end_all_activities_at(&self, now: u64) -> Result<InteractionSnapshot, InteractionError> {
+        let mut inner = self.inner.lock().unwrap();
+        let expired = inner.expire_locked(now);
+        let mut changed = expired;
+        if let Some(primary) = inner.primary.as_mut() {
+            if !matches!(primary.status, InteractionActivityStatus::Ended) {
+                primary.status = InteractionActivityStatus::Ended;
+                primary.ended_at = Some(now);
+                primary.updated_at = now;
+                changed = true;
+            }
+        }
+        if !inner.queue.is_empty() {
+            inner.queue.clear();
+            changed = true;
+        }
+        if !changed {
+            return Ok(inner.snapshot());
+        }
+        inner.bump(now);
+        inner.pending_publish = false;
+        let snapshot = inner.snapshot();
+        drop(inner);
+        self.publish(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Remove one pre-built activity from the host queue by id.
+    pub fn remove_queued_activity(
+        &self,
+        activity_id: &str,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        self.remove_queued_activity_at(activity_id, now_ms())
+    }
+
+    fn remove_queued_activity_at(
+        &self,
+        activity_id: &str,
+        now: u64,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        validate_activity_id(activity_id)?;
+        let mut inner = self.inner.lock().unwrap();
+        let Some(position) = inner.queue.iter().position(|a| a.id == activity_id) else {
+            return Err(InteractionError::new(
+                InteractionErrorCode::InvalidInput,
+                "佇列中找不到這一題。",
+            ));
+        };
+        inner.queue.remove(position);
+        inner.bump(now);
+        let snapshot = inner.snapshot();
+        drop(inner);
+        self.publish(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Configure the shared goal shown to the audience and on OBS.
+    /// `current` is preserved (clamped to the new target); empty texts
+    /// clear the optional title/description.
+    pub fn set_goal(
+        &self,
+        title: Option<&str>,
+        description: Option<&str>,
+        target: u64,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        self.set_goal_at(title, description, target, now_ms())
+    }
+
+    fn set_goal_at(
+        &self,
+        title: Option<&str>,
+        description: Option<&str>,
+        target: u64,
+        now: u64,
+    ) -> Result<InteractionSnapshot, InteractionError> {
+        if !(1..=1_000_000).contains(&target) {
+            return Err(InteractionError::new(
+                InteractionErrorCode::InvalidInput,
+                "共同目標數值需為 1 到 1000000。",
+            ));
+        }
+        let next_title = match title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.chars().count() > INTERACTION_TITLE_MAX_CHARS
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(InteractionError::new(
+                        InteractionErrorCode::InvalidInput,
+                        format!("共同目標名稱不可超過 {INTERACTION_TITLE_MAX_CHARS} 個字。"),
+                    ));
+                }
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        let next_description = match description {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.chars().count() > INTERACTION_PROMPT_MAX_CHARS
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(InteractionError::new(
+                        InteractionErrorCode::InvalidInput,
+                        format!("共同目標說明不可超過 {INTERACTION_PROMPT_MAX_CHARS} 個字。"),
+                    ));
+                }
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        let mut inner = self.inner.lock().unwrap();
+        inner.goal.title = next_title;
+        inner.goal.description = next_description;
+        inner.goal.target = target;
+        inner.goal.current = inner.goal.current.min(target);
+        inner.bump(now);
         let snapshot = inner.snapshot();
         drop(inner);
         self.publish(snapshot.clone());
@@ -4778,10 +4978,15 @@ mod tests {
                 .code,
             InteractionErrorCode::ActivityClosed
         );
-        // Cannot create a second while one is open.
-        assert_eq!(
-            mgr.create_activity(quiz_input(false)).unwrap_err().code,
-            InteractionErrorCode::ActivityExists
+        // Creating while one is open pre-builds the next activity in
+        // the host-only queue; the live primary is untouched.
+        let queued = mgr.create_activity(quiz_input(false)).unwrap();
+        assert_eq!(queued.primary_activity.as_ref().unwrap().id, activity_id);
+        assert_eq!(queued.queued_activities.len(), 1);
+        assert_eq!(queued.queued_activities[0].status, InteractionActivityStatus::Draft);
+        assert!(
+            mgr.snapshot_for_audience().queued_activities.is_empty(),
+            "the queue must never reach audience snapshots"
         );
     }
 
@@ -4859,5 +5064,99 @@ mod tests {
         mgr.reveal_activity(None).unwrap();
         let snap = mgr.snapshot_for_participant("p1");
         assert_eq!(snap.viewer.as_ref().unwrap().correct, Some(true));
+    }
+
+    #[test]
+    fn queued_next_activity_advances_without_resetting_scores() {
+        let mgr = InteractionManager::new();
+        let first = mgr.create_activity(quiz_input(true)).unwrap();
+        let first_id = first.primary_activity.unwrap().id;
+        mgr.join("p1", None).unwrap();
+        mgr.start_activity(None).unwrap();
+        mgr.handle_message("p1", &choice_msg(&first_id, "q1", "b"))
+            .unwrap();
+        mgr.lock_activity().unwrap();
+        mgr.reveal_activity(None).unwrap();
+        assert_eq!(mgr.snapshot().leaderboard.len(), 1);
+        assert_eq!(mgr.snapshot().leaderboard[0].score, 10);
+
+        // Pre-build the next activity while the first is revealed.
+        let mut next_input = quiz_input(true);
+        next_input.title = "第二場".into();
+        let snap = mgr.create_activity(next_input).unwrap();
+        assert_eq!(snap.primary_activity.as_ref().unwrap().id, first_id);
+        assert_eq!(snap.queued_activities.len(), 1);
+        assert_eq!(snap.leaderboard[0].score, 10, "queuing must not reset scores");
+
+        // Advance: first ends, queued draft becomes primary, score kept.
+        let snap = mgr.advance_to_next_activity().unwrap();
+        let view = snap.primary_activity.unwrap();
+        assert_eq!(view.title, "第二場");
+        assert_eq!(view.status, InteractionActivityStatus::Draft);
+        assert!(snap.queued_activities.is_empty());
+        assert_eq!(snap.leaderboard[0].score, 10);
+
+        // Advance with an empty queue is an error, primary untouched.
+        assert_eq!(
+            mgr.advance_to_next_activity().unwrap_err().code,
+            InteractionErrorCode::InvalidInput
+        );
+        assert_eq!(mgr.snapshot().primary_activity.as_ref().unwrap().title, "第二場");
+    }
+
+    #[test]
+    fn end_all_clears_queue_and_remove_queued_works() {
+        let mgr = InteractionManager::new();
+        mgr.create_activity(test_input()).unwrap();
+        mgr.start_activity(None).unwrap();
+        let mut second = test_input();
+        second.title = "下一題".into();
+        let snap = mgr.create_activity(second).unwrap();
+        let queued_id = snap.queued_activities[0].id.clone();
+        let mut third = test_input();
+        third.title = "再下一題".into();
+        mgr.create_activity(third).unwrap();
+        assert_eq!(mgr.snapshot().queued_activities.len(), 2);
+
+        let snap = mgr.remove_queued_activity(&queued_id).unwrap();
+        assert_eq!(snap.queued_activities.len(), 1);
+        assert_eq!(snap.queued_activities[0].title, "再下一題");
+
+        let snap = mgr.end_all_activities().unwrap();
+        assert!(snap.queued_activities.is_empty());
+        assert_eq!(
+            snap.primary_activity.as_ref().unwrap().status,
+            InteractionActivityStatus::Ended
+        );
+    }
+
+    #[test]
+    fn set_goal_configures_title_description_and_target_with_clamp() {
+        let mgr = InteractionManager::new();
+        mgr.join("p1", None).unwrap();
+        let goal_msg = InteractionClientMessage::Action {
+            activity_id: "global".into(),
+            request_id: "g1".into(),
+            action: InteractionAction::Goal { amount: 5 },
+        };
+        mgr.handle_message("p1", &goal_msg).unwrap();
+        assert_eq!(mgr.snapshot().goal.current, 5);
+
+        let snap = mgr
+            .set_goal(Some("衝破 100 讚"), Some("按愛心以外的「加分」按鈕累積"), 3)
+            .unwrap();
+        assert_eq!(snap.goal.title.as_deref(), Some("衝破 100 讚"));
+        assert_eq!(snap.goal.description.as_deref(), Some("按愛心以外的「加分」按鈕累積"));
+        assert_eq!(snap.goal.target, 3);
+        assert_eq!(snap.goal.current, 3, "current clamps to the new target");
+
+        assert_eq!(
+            mgr.set_goal(Some("x"), None, 0).unwrap_err().code,
+            InteractionErrorCode::InvalidInput
+        );
+        // Audience snapshot carries the public goal config, never the queue.
+        let audience = mgr.snapshot_for_audience();
+        assert_eq!(audience.goal.title.as_deref(), Some("衝破 100 讚"));
+        assert!(audience.queued_activities.is_empty());
     }
 }

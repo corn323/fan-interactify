@@ -232,6 +232,34 @@ class AppStore {
     })
   }
 
+  async advanceInteractionActivity(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionAdvanceActivity()
+    })
+  }
+
+  async endAllInteractionActivities(): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionEndAllActivities()
+    })
+  }
+
+  async removeQueuedInteractionActivity(activityId: string): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionRemoveQueuedActivity(activityId)
+    })
+  }
+
+  async setInteractionGoal(
+    title: string | null,
+    description: string | null,
+    target: number,
+  ): Promise<boolean> {
+    return this.#runInteraction(async () => {
+      await bridge.interactionSetGoal(title, description, target)
+    })
+  }
+
   async lockInteractionActivity(): Promise<boolean> {
     return this.#runInteraction(async () => {
       await bridge.interactionLockActivity()
