@@ -84,6 +84,20 @@
     }
   }
   const joinUrl = $derived(store.interactionJoinUrl)
+  // Audience entry status (single source: joinUrl + interactionQrCode
+  // both derive from the backend interaction_join_url()).
+  const entryStatus = $derived(
+    !store.serviceRunning
+      ? '服務尚未啟動'
+      : joinUrl
+        ? (store.interactionQrCode ? '觀眾可掃描 QR 加入' : '連線已建立，QR 產生中…')
+        : store.tunnelPending
+          ? '公開連線建立中…'
+          : '等待公開連線',
+  )
+  const reactionSummary = $derived(
+    REACTIONS.map(r => `${r.label} ${snapshot.reactions[r.key] ?? 0}`).join(' · '),
+  )
   const canOperate = $derived(store.serviceRunning && store.bridgeReady)
   const busy = $derived(store.interactionBusy)
 
@@ -639,7 +653,7 @@
         直播互動
       </h1>
       <p class="page-subtitle">
-        管理獨立於螢光棒的互動狀態；所有判定由本機伺服器負責，排行榜只累積問答與預測分數，文字雲、Q&A 與抽獎不計分。
+        觀眾入口 → 目前活動 → 共同目標與排行榜 → OBS 圖層
       </p>
     </div>
     <StatusPill tone={statusTone} label={statusLabel} />
@@ -655,54 +669,94 @@
     </div>
   {/if}
 
-  <section class="panel join-panel" aria-labelledby="interaction-join-heading">
+  <section class="panel join-panel entry-panel" aria-labelledby="interaction-join-heading">
     <div class="panel-head">
       <h2 id="interaction-join-heading" class="panel-title">
-        觀眾互動連結
+        觀眾入口
       </h2>
-      <span class="panel-hint">與螢光棒分開的加入頁</span>
+      <span class="panel-hint">掃描後開啟互動頁（活動與螢光棒同一頁）</span>
     </div>
 
-    {#if joinUrl}
-      <div class="join-row">
-        <code class="share-url">{joinUrl}</code>
-        <div class="share-actions">
-          <button class="btn sm" type="button" onclick={() => void copy('join', joinUrl)}>
-            {copied === 'join' ? '已複製' : '複製連結'}
-          </button>
-          <button class="btn sm" type="button" onclick={() => void openJoin()}>
-            在瀏覽器開啟
-          </button>
-        </div>
+    <div class="qr-layout entry-layout">
+      <div class="qr-frame entry-qr">
+        {#if joinUrl && store.interactionQrCode}
+          <img src={store.interactionQrCode} alt="觀眾互動頁 QR Code" />
+        {:else if store.serviceRunning && (store.tunnelPending || joinUrl)}
+          <div class="qr-placeholder">
+            <span class="qr-spinner"></span>
+          </div>
+        {:else}
+          <div class="qr-placeholder">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+              <rect x="14.5" y="3.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+              <rect x="3.5" y="14.5" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+              <path d="M14.5 14.5h2.6v2.6h-2.6zM18.9 18.9h1.6v1.6h-1.6zM14.5 20.5h2.6M20.5 14.5v2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span>啟動服務後，這裡會出現 QR Code</span>
+          </div>
+        {/if}
       </div>
-    {:else if !store.serviceRunning}
-      <div class="empty-row">
-        <p class="empty-text">
-          互動頁會跟著直播服務的公開連線提供。請先啟動服務並建立公開連線。
+
+      <div class="qr-info">
+        <p class="entry-status" role="status">
+          {entryStatus}
+          {#if store.serviceRunning}
+            · {store.state.deviceCount} 位觀眾在線
+          {/if}
         </p>
-        <button class="btn primary sm" type="button" onclick={() => navigate('settings')}>
-          前往設定
-        </button>
-      </div>
-    {:else}
-      <div class="empty-row">
-        <p class="empty-text">
-          正在等待公開連線就緒；建立完成後，互動連結會自動出現在這裡。
+        {#if joinUrl}
+          <div class="share-field">
+            <span class="share-label">觀眾互動網址（QR 與此網址相同）</span>
+            <div class="share-url" title={joinUrl}>{joinUrl}</div>
+          </div>
+          <div class="share-actions">
+            <button class="btn sm primary" type="button" onclick={() => void copy('join', joinUrl)}>
+              {copied === 'join' ? '已複製' : '複製網址'}
+            </button>
+            <button class="btn sm" type="button" onclick={() => void openJoin()}>
+              在瀏覽器開啟
+            </button>
+          </div>
+        {:else if !store.serviceRunning}
+          <p class="empty-text">按下「啟動服務」建立公開連線，觀眾就能掃描 QR 加入。</p>
+          <div class="share-actions">
+            <button
+              class="btn primary sm" type="button"
+              disabled={store.busy || store.servicePending || !store.bridgeReady}
+              onclick={() => void store.startService()}
+            >
+              {store.state.service.status === 'starting' ? '啟動中…' : '啟動服務'}
+            </button>
+            <button class="btn sm ghost" type="button" onclick={() => navigate('settings')}>
+              連線設定
+            </button>
+          </div>
+        {:else}
+          <p class="empty-text">公開連線建立完成後，QR Code 與網址會自動出現在這裡。</p>
+          <div class="share-actions">
+            <button class="btn sm" type="button" onclick={() => navigate('settings')}>
+              查看連線狀態
+            </button>
+          </div>
+        {/if}
+        <p class="entry-note">
+          此頁同時提供螢光棒。OBS 圖層網址在下方「互動 OBS 圖層」，請勿將觀眾網址貼到 OBS。
         </p>
-        <button class="btn sm" type="button" onclick={() => navigate('settings')}>
-          查看連線狀態
-        </button>
+        <p class="entry-reactions" aria-label="即時反應概況">
+          即時反應：{reactionSummary}
+        </p>
       </div>
-    {/if}
+    </div>
 
     {#if !store.bridgeReady && store.initialized}
       <p class="bridge-hint">
-        桌上型應用程式功能尚未連線；以上操作需要在桌面程式中使用。
+        這是瀏覽器開發預覽；QR Code 與活動操作需在桌面程式中使用。
       </p>
     {/if}
   </section>
 
-  <div class="grid interaction-grid">
+  <div class="interaction-main">
     <section class="panel" aria-labelledby="activity-heading">
       <div class="panel-head">
         <h2 id="activity-heading" class="panel-title">
@@ -771,10 +825,6 @@
                       ? '問題總數'
                       : '已提交'}</dt>
               <dd>{activity.kind === 'test' ? activity.testCount : activity.submittedCount}</dd>
-            </div>
-            <div>
-              <dt>狀態版本</dt>
-              <dd>#{snapshot.revision}</dd>
             </div>
           </dl>
           {#if activity.status === 'open' && remainingSecs !== null}
@@ -1552,21 +1602,15 @@
       {/if}
     </section>
 
-    <section class="panel" aria-labelledby="live-state-heading">
-      <div class="panel-head">
-        <h2 id="live-state-heading" class="panel-title">
-          即時互動狀態
+    <!-- Former right rail dissolved: reaction counts are a one-line
+         summary in the entry panel; goal + leaderboard (the parts a
+         host actually acts on) sit below the activity flow. -->
+    <section class="panel goal-board-panel" aria-labelledby="goal-board-heading">
+      <div class="panel-head goal-board-head">
+        <h2 id="goal-board-heading" class="panel-title">
+          共同目標與排行榜
         </h2>
-        <span class="panel-hint">同步自觀眾頁</span>
-      </div>
-
-      <div class="reaction-grid" aria-label="即時反應">
-        {#each REACTIONS as reaction (reaction.key)}
-          <div class="reaction-card">
-            <span class="reaction-label">{reaction.label}</span>
-            <strong class="reaction-count">{snapshot.reactions[reaction.key]}</strong>
-          </div>
-        {/each}
+        <span class="panel-hint">觀眾在互動頁參與</span>
       </div>
 
       <div class="goal-block">
@@ -1666,7 +1710,8 @@
       </div>
     </div>
     <p class="obs-hint">
-      在 OBS 新增「瀏覽器」來源並貼上網址，背景保持透明；此圖層只接收本機服務的互動狀態，隱藏票數與未揭曉答案不會出現在圖層上。
+      在 OBS 新增「瀏覽器」來源，寬度 1920、高度 1080，背景保持透明。此圖層只接收本機服務的互動狀態，隱藏票數與未揭曉答案不會出現。
+      請勿把上方觀眾互動網址貼到 OBS；螢光棒與 QR 來源設定在「設定」頁的 OBS 設定區。
     </p>
   </section>
 </div>
@@ -1704,14 +1749,6 @@
     white-space: nowrap;
   }
 
-  .empty-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
   .empty-text {
     color: var(--muted);
     font-size: var(--fs-sm);
@@ -1724,9 +1761,76 @@
     font-size: var(--fs-xs);
   }
 
-  .interaction-grid {
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  /* Single-column task flow: entry -> activity -> goal/leaderboard.
+     The former two-column rail squeezed the activity builder and
+     gave vanity reaction counters half the window. */
+  .interaction-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .entry-layout {
+    align-items: flex-start;
+  }
+
+  .entry-qr {
+    width: 176px;
+    height: 176px;
+  }
+
+  .entry-status {
+    color: var(--text);
+    font-size: var(--fs-base);
+    font-weight: 700;
+  }
+
+  .entry-note {
+    color: var(--muted);
+    font-size: var(--fs-xs);
+    line-height: 1.6;
+  }
+
+  .entry-reactions {
+    color: var(--muted);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Goal + leaderboard share one row on wide windows; the panel head
+     spans both columns. */
+  .goal-board-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: var(--space-6);
     align-items: start;
+  }
+
+  .goal-board-head {
+    grid-column: 1 / -1;
+  }
+
+  .goal-board-panel .goal-block {
+    margin-top: 0;
+  }
+
+  .goal-board-panel .leaderboard {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+  }
+
+  @media (max-width: 900px) {
+    .goal-board-panel {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .goal-board-panel .leaderboard {
+      margin-top: var(--space-5);
+      padding-top: var(--space-4);
+      border-top: 1px solid var(--line);
+    }
   }
 
   .activity-summary {
@@ -1769,7 +1873,7 @@
 
   .metric-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     margin: 4px 0 0;
   }
@@ -1860,6 +1964,13 @@
     gap: 8px;
   }
 
+  /* Destructive lifecycle actions (end/discard) sit at the far end of
+     the row, away from the primary advance action, to prevent
+     mis-taps between 結束目前題目 and 開始/鎖定/揭曉. */
+  .form-actions .btn.danger {
+    margin-left: auto;
+  }
+
   .form-actions.correction-ended {
     margin-top: 10px;
   }
@@ -1879,32 +1990,6 @@
     color: var(--muted);
     font-size: var(--fs-xs);
     line-height: 1.6;
-  }
-
-  .reaction-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .reaction-card {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 10px 11px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface-2);
-  }
-
-  .reaction-label {
-    color: var(--muted);
-    font-size: var(--fs-xs);
-  }
-
-  .reaction-count {
-    font-size: var(--fs-lg);
-    font-weight: 700;
   }
 
   .goal-block {
@@ -2328,17 +2413,7 @@
     border-top: 1px solid var(--line);
   }
 
-  @media (max-width: 900px) {
-    .interaction-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
   @media (max-width: 560px) {
-    .reaction-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
     .metric-grid {
       grid-template-columns: 1fr;
     }

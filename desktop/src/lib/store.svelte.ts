@@ -53,6 +53,7 @@ class AppStore {
   settings = $state<AppSettings>(defaultSettings)
   version = $state<AppVersionInfo | null>(null)
   qrCode = $state<string | null>(null)
+  interactionQrCode = $state<string | null>(null)
   interaction = $state<InteractionSnapshot>(DEFAULT_INTERACTION_SNAPSHOT)
   interactionBusy = $state(false)
   interactionError = $state<string | null>(null)
@@ -63,6 +64,7 @@ class AppStore {
   bridgeReady = $state(false)
   #started = false
   #qrRequest = 0
+  #interactionQrRequest = 0
 
   get serviceRunning(): boolean {
     return this.state.service.status === 'running'
@@ -166,6 +168,9 @@ class AppStore {
       const initialInteraction = await bridge.interactionGetState()
       this.interaction = initialInteraction.snapshot
       this.state = { ...this.state, interactionJoinUrl: initialInteraction.joinUrl }
+      if (initialInteraction.joinUrl) {
+        void this.refreshInteractionQr()
+      }
     }
     catch {
       // Browser preview or bridge not ready.
@@ -178,7 +183,17 @@ class AppStore {
       if (isAcceptableRevision(this.interaction.revision, next.snapshot.revision)) {
         this.interaction = next.snapshot
       }
+      const urlChanged = this.state.interactionJoinUrl !== next.joinUrl
       this.state = { ...this.state, interactionJoinUrl: next.joinUrl }
+      if (urlChanged) {
+        if (next.joinUrl) {
+          void this.refreshInteractionQr()
+        }
+        else {
+          this.#interactionQrRequest += 1
+          this.interactionQrCode = null
+        }
+      }
     }
     catch {
       // Keep the last snapshot; reconnect/state events will refresh it.
@@ -336,7 +351,17 @@ class AppStore {
       return
     }
     const previousUrl = this.state.tunnel.publicUrl
+    const previousInteractionUrl = this.state.interactionJoinUrl
     this.state = next
+    if (next.interactionJoinUrl !== previousInteractionUrl) {
+      if (next.interactionJoinUrl) {
+        void this.refreshInteractionQr()
+      }
+      else {
+        this.#interactionQrRequest += 1
+        this.interactionQrCode = null
+      }
+    }
     if (next.tunnel.publicUrl !== previousUrl) {
       if (next.tunnel.publicUrl) {
         void this.refreshQr()
@@ -372,6 +397,25 @@ class AppStore {
     catch {
       if (request === this.#qrRequest) {
         this.qrCode = null
+      }
+    }
+  }
+
+  async refreshInteractionQr(): Promise<void> {
+    if (!this.state.interactionJoinUrl) {
+      this.interactionQrCode = null
+      return
+    }
+    const request = ++this.#interactionQrRequest
+    try {
+      const data = await bridge.getInteractionQrCode()
+      if (request === this.#interactionQrRequest) {
+        this.interactionQrCode = data
+      }
+    }
+    catch {
+      if (request === this.#interactionQrRequest) {
+        this.interactionQrCode = null
       }
     }
   }

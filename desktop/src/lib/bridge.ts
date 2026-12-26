@@ -37,6 +37,10 @@ export async function getQrCode(): Promise<string | null> {
   return invoke<string | null>('get_qr_code')
 }
 
+export async function getInteractionQrCode(): Promise<string | null> {
+  return invoke<string | null>('get_interaction_qr_code')
+}
+
 export async function getJoinUrl(): Promise<string | null> {
   return invoke<string | null>('get_join_url')
 }

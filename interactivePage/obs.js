@@ -171,8 +171,12 @@
     const el = document.createElement('span')
     el.className = `obs-reaction-float float-${kind}`
     el.textContent = REACTION_GLYPHS[kind] || ''
-    el.style.left = `${58 + Math.random() * 36}%`
-    el.style.bottom = `${10 + Math.random() * 14}%`
+    // Spawn over the centred board area instead of the old
+    // top-left-anchored board's right edge.
+    el.style.left = `${30 + Math.random() * 40}%`
+    // Rise from just above the reaction strip so floats never sit on
+    // the goal bar or leaderboard at the bottom of the board.
+    el.style.bottom = `${33 + Math.random() * 6}%`
     reactionLayerEl.appendChild(el)
     window.setTimeout(() => el.remove(), REACTION_FLOAT_MS)
   }
@@ -259,7 +263,10 @@
         const chip = document.createElement('span')
         chip.className = 'obs-word-chip'
         const ratio = maxCount > 0 ? count / maxCount : 0
-        chip.style.fontSize = `${Math.round(15 + ratio * 17)}px`
+        // Scale with the browser-source size (1920 baseline) instead
+        // of fixed px sized for the old 520px board.
+        const scale = Math.max(0.55, window.innerWidth / 1920)
+        chip.style.fontSize = `${Math.max(14, Math.round((24 + ratio * 18) * scale))}px`
         chip.textContent = entry.text
         const badge = document.createElement('span')
         badge.className = 'obs-word-count'

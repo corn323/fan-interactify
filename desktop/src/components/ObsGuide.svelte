@@ -44,7 +44,7 @@
 
   <div class="obs-source">
     <div class="obs-source-head">
-      <span class="obs-source-name">QR Code 來源</span>
+      <span class="obs-source-name">QR Code 來源（掃描後開啟觀眾互動頁，含螢光棒）</span>
       <span class="obs-spec-value">360 × 360</span>
     </div>
     <div class="obs-url-row">
@@ -87,7 +87,8 @@
   </p>
 
   <ol class="obs-steps">
-    <li>在 OBS 新增三個「瀏覽器」來源，分別貼上網址；尺寸與背景保持透明。</li>
+    <li>在 OBS 新增三個「瀏覽器」來源，分別貼上網址；互動圖層與螢光棒圖層設為 1920 × 1080，背景保持透明。</li>
+    <li>觀眾網址只用於 QR / 分享，不要貼到 OBS 來源；OBS 只貼本區的三個本機網址。</li>
     <li>三個來源可自由移動、縮放、顯示或隱藏；QR Code 請避免縮得太小。</li>
     <li>需要更新畫面時，對來源按「重新整理」，不需重啟服務。</li>
   </ol>

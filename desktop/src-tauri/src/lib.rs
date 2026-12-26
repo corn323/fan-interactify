@@ -167,6 +167,11 @@ fn get_qr_code(app: tauri::AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
+fn get_interaction_qr_code(app: tauri::AppHandle) -> Option<String> {
+    svc(&app).get_interaction_qr_code()
+}
+
+#[tauri::command]
 fn get_join_url(app: tauri::AppHandle) -> Option<String> {
     svc(&app).get_join_url()
 }
@@ -632,6 +637,7 @@ pub fn run() {
             save_settings,
             get_version,
             get_qr_code,
+            get_interaction_qr_code,
             get_join_url,
             get_short_url,
             interaction_get_state,

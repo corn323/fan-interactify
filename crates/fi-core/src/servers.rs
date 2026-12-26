@@ -405,7 +405,10 @@ async fn local_lightstick(State(ctx): State<ServerCtx>) -> Response {
 }
 
 async fn local_qr(State(ctx): State<ServerCtx>) -> Response {
-    let Some(target) = ctx.join_url() else {
+    // OBS QR browser source: prefer the interaction entry URL (the page
+    // viewers scan in the desktop UI; it includes the light-stick) and
+    // fall back to the stick join URL only until it is known.
+    let Some(target) = ctx.interaction_join_url().or_else(|| ctx.join_url()) else {
         return (StatusCode::NOT_FOUND, "No public URL").into_response();
     };
     match qr::qr_svg(&target) {

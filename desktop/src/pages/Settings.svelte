@@ -325,10 +325,14 @@
         {modeHint}
       </p>
 
+      <!-- Single audience entry: QR and displayed URL both come from
+           interactionJoinUrl (interaction page, which also embeds the
+           light-stick). The stick-only join URL is no longer shown here
+           so hosts cannot share the wrong page. -->
       <QrPanel
         online={store.tunnelOnline} pending={store.tunnelPending} stopped={!store.serviceRunning}
-        error={hasTunnelError ? tunnelError : null} url={store.publicUrl} image={store.qrCode} shortUrl={runtime.shortUrl}
-        shortUrlEnabled={isQuickMode} shortBusy={store.busy} resolveUrl={() => store.getJoinUrl()}
+        error={hasTunnelError ? tunnelError : null} url={store.interactionJoinUrl} image={store.interactionQrCode} shortUrl={runtime.shortUrl}
+        shortUrlEnabled={isQuickMode} shortBusy={store.busy} resolveUrl={() => Promise.resolve(store.interactionJoinUrl)}
         onrestart={() => void store.restartTunnel()}
         onsettings={() => void store.startTunnel()}
         ongenerateShort={() => void store.generateShortUrl(runtime.shortUrl.status === 'ready')}

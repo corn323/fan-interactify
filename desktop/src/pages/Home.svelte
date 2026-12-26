@@ -62,8 +62,8 @@
       </p>
 
       <div class="home-actions">
-        <button class="btn primary lg" type="button" onclick={() => navigate('settings')}>
-          開始使用
+        <button class="btn primary lg" type="button" onclick={() => navigate('interaction')}>
+          前往直播互動
         </button>
         <button class="btn lg" type="button" onclick={() => navigate('waving-items')}>
           自訂螢光棒

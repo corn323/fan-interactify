@@ -150,6 +150,7 @@ pub struct AppService {
     vps_handle: Mutex<Option<fi_transport::VpsTransportHandle>>,
     state_subs: Mutex<Vec<mpsc::Sender<AppRuntimeState>>>,
     qr_cache: Mutex<Option<(String, String)>>,
+    interaction_qr_cache: Mutex<Option<(String, String)>>,
     transport_rx: Mutex<Option<mpsc::Receiver<fi_transport::HostEvent>>>,
     transport_pump_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Serializes every lifecycle operation (start/stop/restart/set-mode/
@@ -277,6 +278,7 @@ impl AppService {
             vps_handle: Mutex::new(None),
             state_subs: Mutex::new(Vec::new()),
             qr_cache: Mutex::new(None),
+            interaction_qr_cache: Mutex::new(None),
             transport_rx: Mutex::new(None),
             transport_pump_task: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -696,8 +698,32 @@ impl AppService {
         Some(data_url)
     }
 
+    /// QR for the audience interaction page. Encodes exactly
+    /// `interaction_join_url()` — the same value the desktop UI displays
+    /// next to the QR — so the scanned URL and the shown URL can never
+    /// diverge when the mode/session/tunnel changes. The interaction
+    /// page is a superset of the stick-only page (it embeds the
+    /// light-stick client), so this is the single audience entry QR.
+    /// Reuses the same `qr::qr_data_url` generator as `get_qr_code`.
+    pub fn get_interaction_qr_code(&self) -> Option<String> {
+        let url = self.interaction_join_url()?;
+        {
+            let cache = self.interaction_qr_cache.lock().unwrap();
+            if let Some((u, d)) = cache.as_ref() {
+                if u == &url {
+                    return Some(d.clone());
+                }
+            }
+        }
+        let data_url = crate::qr::qr_data_url(&url).ok()?;
+        *self.interaction_qr_cache.lock().unwrap() = Some((url, data_url.clone()));
+        Some(data_url)
+    }
+
     pub async fn generate_short_url(&self, force: bool) -> ShortUrlState {
-        let target = self.get_join_url();
+        // Short links land on the interaction page (stick included) so
+        // the short URL always agrees with the QR entry point.
+        let target = self.interaction_join_url().or_else(|| self.get_join_url());
         let st = self.short_url.ensure(target, force).await;
         self.emit_state();
         st
@@ -744,8 +770,23 @@ impl AppService {
     }
 
     fn set_interaction_url(&self, url: Option<String>) {
-        let mut guard = self.ctx.interaction_url.lock().unwrap();
-        *guard = url;
+        let changed = {
+            let mut guard = self.ctx.interaction_url.lock().unwrap();
+            let changed = *guard != url;
+            *guard = url;
+            changed
+        };
+        if changed {
+            *self.interaction_qr_cache.lock().unwrap() = None;
+            // Nudge OBS /live subscribers so the QR browser source
+            // reloads /qr.svg (which now prefers the interaction URL)
+            // even when only the interaction URL changed (relay mode
+            // delivers JoinUrl before InteractionJoinUrl). Re-publishing
+            // the unchanged public URL is harmless: subscribers only
+            // treat it as "reload the QR image".
+            let public = self.ctx.public_url.lock().unwrap().clone();
+            self.ctx.live.publish_url(public);
+        }
     }
 
     pub fn handle_tunnel_update(&self, u: TunnelUpdate) {
@@ -1736,6 +1777,17 @@ mod tests {
         let join1 = svc.get_join_url().expect("join url after online");
         assert!(join1.starts_with("https://one.trycloudflare.com/?t="));
         let qr1 = svc.get_qr_code().expect("qr after online");
+        // The interaction QR must encode exactly the interaction join
+        // URL the UI displays (same source value, same generator).
+        let interaction1 = svc.interaction_join_url().expect("interaction url after online");
+        assert!(interaction1.starts_with("https://one.trycloudflare.com/interactive/?t="));
+        let interaction_qr1 = svc.get_interaction_qr_code().expect("interaction qr after online");
+        assert_eq!(
+            interaction_qr1,
+            crate::qr::qr_data_url(&interaction1).unwrap(),
+            "interaction QR must encode the displayed interaction URL"
+        );
+        assert_ne!(interaction_qr1, qr1, "interaction QR must not encode the stick-only join URL");
         svc.short_url.set_state(ShortUrlState {
             status: "ready".into(),
             url: Some("https://shorten.corn323.com/abc".into()),
@@ -1757,33 +1809,40 @@ mod tests {
         assert!(join2.starts_with("https://two.trycloudflare.com/?t="));
         let qr2 = svc.get_qr_code().unwrap();
         assert_ne!(qr2, qr1, "QR must encode the new join URL");
+        let interaction2 = svc.interaction_join_url().unwrap();
+        assert!(interaction2.starts_with("https://two.trycloudflare.com/interactive/?t="));
+        let interaction_qr2 = svc.get_interaction_qr_code().unwrap();
+        assert_eq!(interaction_qr2, crate::qr::qr_data_url(&interaction2).unwrap());
+        assert_ne!(interaction_qr2, interaction_qr1, "interaction QR must follow the new URL");
 
         // Tunnel down (reconnecting): no stale join URL may be served to
         // the settings QR, OBS QR or short-url creation.
         svc.handle_tunnel_update(upd("reconnecting", None));
         assert_eq!(svc.get_join_url(), None);
         assert_eq!(svc.get_qr_code(), None);
+        assert_eq!(svc.interaction_join_url(), None);
+        assert_eq!(svc.get_interaction_qr_code(), None);
         assert_eq!(svc.short_url_state().status, "idle");
 
-        // OBS subscribers observed exactly the URL transitions (the
-        // duplicate "online" publish was deduplicated).
+        // OBS subscribers observed the URL transitions. Interaction-URL
+        // changes re-publish the public URL to nudge /qr.svg reloads, so
+        // consecutive duplicates may appear; assert the distinct
+        // transition sequence.
+        let mut frames: Vec<Option<String>> = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), url_rx.recv()).await
+        {
+            if frames.last() != Some(&frame) {
+                frames.push(frame);
+            }
+        }
         assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
-                .await
-                .unwrap(),
-            Some(Some("https://one.trycloudflare.com".to_string()))
-        );
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
-                .await
-                .unwrap(),
-            Some(Some("https://two.trycloudflare.com".to_string()))
-        );
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), url_rx.recv())
-                .await
-                .unwrap(),
-            Some(None)
+            frames,
+            vec![
+                Some("https://one.trycloudflare.com".to_string()),
+                Some("https://two.trycloudflare.com".to_string()),
+                None,
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

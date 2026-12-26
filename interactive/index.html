@@ -23,24 +23,13 @@
       </div>
     </header>
 
-    <section class="identity-row" aria-label="你的暱稱">
-      <p class="identity-hint" id="identity-hint">
-        連線後會自動以匿名身分加入，也可以設定暱稱。
-      </p>
-      <div class="nickname-row">
-        <label class="sr-only" for="nickname">暱稱（選填）</label>
-        <input
-          id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname"
-          placeholder="暱稱（選填）"
-        >
-        <button id="nickname-save" class="ghost-button" type="button">
-          更新
-        </button>
-      </div>
-    </section>
+    <p class="orientation">
+      你正在參加這場直播互動：在下方卡片作答或參加活動，傾斜手機揮舞螢光棒，輕點按鈕送出即時反應。
+    </p>
 
     <div id="notice" class="notice" role="alert" hidden></div>
 
+    <!-- Primary task first: what is happening now and what to do. -->
     <section class="card activity-card" aria-labelledby="activity-heading">
       <div class="card-head">
         <h2 id="activity-heading" class="card-title">
@@ -112,14 +101,32 @@
         送出測試
       </button>
       <p id="activity-empty" class="hint">
-        你仍然可以送出即時反應，也能為共同目標加分。
+        目前沒有進行中的活動。你仍然可以揮舞螢光棒、送出即時反應，也能為共同目標加分。
       </p>
       <p id="activity-meta" class="meta" hidden></p>
     </section>
 
+    <!-- Identity is secondary: anonymous join is automatic. -->
+    <section class="identity-row" aria-label="你的暱稱">
+      <p class="identity-hint" id="identity-hint">
+        連線後會自動以匿名身分加入，也可以設定暱稱。
+      </p>
+      <div class="nickname-row">
+        <label class="sr-only" for="nickname">暱稱（選填）</label>
+        <input
+          id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname"
+          placeholder="暱稱（選填）"
+        >
+        <button id="nickname-save" class="ghost-button" type="button">
+          更新
+        </button>
+      </div>
+    </section>
+
+    <!-- Light-stick stays visible and compact next to the activity. -->
     <details class="card stick-panel" id="stick-panel" open>
       <summary class="stick-summary">
-        <span>螢光棒</span>
+        <span>螢光棒<span class="stick-summary-sub">傾斜手機即可揮舞</span></span>
         <span class="status stick-status" id="stick-status" data-state="connecting">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="stick-status-text">螢光棒連線中…</span>
@@ -206,7 +213,7 @@
     </details>
 
     <footer class="footer">
-      目前提供問答／猜歌、投票、預測、文字雲、Q&A、抽獎、即時反應、螢光棒與共同目標；操作是否開放以伺服器狀態為準。
+      操作是否開放以伺服器狀態為準。
     </footer>
   </main>
   <script src="./interactive.js"></script>

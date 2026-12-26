@@ -439,7 +439,7 @@ try {
   await obs.waitSnapshot('OBS sees correction B', s => s.primaryActivity?.correctOptionId === optB.id)
   await audA.waitSnapshot('A sees correction B', s => s.primaryActivity?.correctOptionId === optB.id)
   check('audience + OBS received corrected result via snapshot', true)
-  await clickButtonByText('結束活動')
+  await clickButtonByText('結束目前題目')
   await waitHost('prediction ended', s => s.primaryActivity?.status === 'ended')
 
   // ---------- 2. word-cloud removal ----------
@@ -487,7 +487,7 @@ try {
     audAfterRemove.revision > revApproved)
   check('removed word row gone from host UI', !(await browser.execute(() =>
     [...document.querySelectorAll('.moderation-text')].some(el => (el.textContent || '').includes('驗收詞雲甲')))))
-  await clickButtonByText('結束活動')
+  await clickButtonByText('結束目前題目')
   await waitHost('word cloud ended', s => s.primaryActivity?.status === 'ended')
 
   // ---------- 3. block / unblock participant (Q&A) ----------
@@ -567,7 +567,7 @@ try {
   check('unblocked participant submit accepted again', unblockAccepted)
   check('no page errors recorded across journey',
     (await browser.execute(() => window.__e2eErrors || [])).length === 0)
-  await clickButtonByText('結束活動')
+  await clickButtonByText('結束目前題目')
 } catch (err) {
   console.error(`INTERACTION-WEBVIEW2 ERROR: ${err.stack || err}`)
   if (browser) {

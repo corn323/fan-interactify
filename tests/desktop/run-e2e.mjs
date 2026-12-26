@@ -759,9 +759,12 @@ try {
 
   // ---- 5. audience via relay + display sync ----
   const shareUrl = await textOf('.share-url')
-  check('share URL present', shareUrl.includes('/j/'), shareUrl.slice(0, 80))
+  // The settings QR/share URL is the single audience entry: the
+  // interaction page URL carries ?s=<session>&t=<token> (the legacy
+  // stick-only /j/<session> form is still accepted for robustness).
+  check('share URL present', shareUrl.includes('/j/') || shareUrl.includes('/interactive/?s='), shareUrl.slice(0, 80))
   const join = new URL(shareUrl)
-  const sessionId = join.pathname.split('/').filter(Boolean).pop()
+  const sessionId = join.searchParams.get('s') || join.pathname.split('/').filter(Boolean).pop()
   const token = join.searchParams.get('t')
   const origin = join.origin
   const credRes = await fetch(`${origin}/v1/sessions/${sessionId}/connect?t=${encodeURIComponent(token)}`, { method: 'POST' })
@@ -907,7 +910,7 @@ try {
     await startBtnP2p.click()
     await waitForText('.status-line', '已連線', 60000)
     const p2pShareUrl = await textOf('.share-url')
-    check('p2p share URL present', p2pShareUrl.includes('/j/'), p2pShareUrl.slice(0, 80))
+    check('p2p share URL present', p2pShareUrl.includes('/j/') || p2pShareUrl.includes('/interactive/?s='), p2pShareUrl.slice(0, 80))
 
     // Playwright Chromium with a touch context: audience.js gates on
     // navigator.maxTouchPoints > 0, which desktop/headless Edge lacks
@@ -930,10 +933,13 @@ try {
       const page = await pwContext.newPage()
       await page.goto(p2pShareUrl)
       try {
-        // audience.js: p2pActive() with signaling open shows exactly
-        // '已連線'; relay fallback in a p2p session shows '已連線（Relay 備援）'.
+        // The share URL now lands on the interaction page, where the
+        // embedded stick client reports on #stick-status (the topbar
+        // #status belongs to interactive.js and only proves its relay
+        // signal socket is up). audience.js: p2pActive() with signaling
+        // open shows '已連線'; relay fallback shows '已連線（Relay 備援）'.
         await page.waitForFunction(() => {
-          const el = document.getElementById('status')
+          const el = document.getElementById('stick-status')
           return !!el && el.dataset.state === 'online'
             && (el.textContent || '').trim() === '已連線'
         }, null, { timeout: 45000 })
@@ -952,9 +958,15 @@ try {
         throw e
       }
       check('browser audience connected via P2P (direct)', true)
-      await page.evaluate(() => {
-        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { gamma: 37 }))
-      })
+      // Dispatch repeatedly: a single synthetic orientation event fired
+      // before the stick sender's first tick can be coalesced away.
+      for (let i = 0; i < 10; i += 1) {
+        await page.evaluate(() => {
+          window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { gamma: 37 }))
+        }).catch(() => {})
+        await sleep(700)
+        if ((await textOf('.status-devices').catch(() => '')).includes('1 位觀眾在線')) break
+      }
       await waitForText('.status-devices', '1 位觀眾在線', 15000)
       check('p2p motion reaches host device count', true)
       await waitForText('.status-line', 'P2P 1', 15000)
